@@ -1,4 +1,4 @@
-//go:build darwin || linux
+//go:build linux
 
 package desktopruntime
 
@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/uvwt/agentdock/internal/fs/atomicfile"
@@ -25,9 +24,6 @@ type tunnelConfigBackup struct {
 // Linux CLI configuration owns both configuration files and service transitions.
 // Retain the previous configuration until all writes and restarts have succeeded.
 func beginTunnelConfiguration(ctx context.Context, manifest unixRuntimeManifest, root, runtimeRoot string) (func(error) error, error) {
-	if runtime.GOOS != "linux" {
-		return func(err error) error { return err }, nil
-	}
 
 	var backups []tunnelConfigBackup
 	for _, path := range []string{manifest.EnvironmentFile, manifest.TunnelEnvironment, filepath.Join(root, "named-server-url.txt"), filepath.Join(root, "cloudflare-tunnel-token"), filepath.Join(root, "quick-tunnel-url.txt")} {
@@ -46,17 +42,27 @@ func beginTunnelConfiguration(ctx context.Context, manifest unixRuntimeManifest,
 		}
 		backups = append(backups, backup)
 	}
-	coreStatus, err := platformServiceStatus(ctx, runtimeRoot)
-	if err != nil {
-		return nil, err
-	}
-	coreRunning := coreStatus.Running
+	coreRunning := linuxServiceActive(ctx, linuxServiceManager(manifest), manifest.ServiceName)
 	tunnelRunning := tunnelServiceActive(ctx, manifest)
 	return func(cause error) error {
 		if cause == nil {
 			return nil
 		}
 		var recoveryErrors []error
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		// Stop the new Tunnel before restoring files it may still be updating.
+		if tunnelServiceActive(recoveryCtx, manifest) {
+			if err := tunnelServiceAction(recoveryCtx, manifest, "stop"); err != nil {
+				return errors.Join(cause, fmt.Errorf("停止失败的 Tunnel 配置: %w", err))
+			}
+		}
+		if !coreRunning && linuxServiceActive(recoveryCtx, linuxServiceManager(manifest), manifest.ServiceName) {
+			if err := linuxServiceAction(recoveryCtx, linuxServiceManager(manifest), manifest.ServiceName, "stop"); err != nil {
+				return errors.Join(cause, fmt.Errorf("恢复 Core 停止状态: %w", err))
+			}
+		}
+
 		for _, backup := range backups {
 			var err error
 			if backup.exists {
@@ -73,8 +79,6 @@ func beginTunnelConfiguration(ctx context.Context, manifest unixRuntimeManifest,
 		}
 		// A failed restoration must not launch services with a mixed configuration.
 		if len(recoveryErrors) == 0 {
-			recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
 			if coreRunning {
 				if err := platformServiceAction(recoveryCtx, runtimeRoot, "restart"); err != nil {
 					recoveryErrors = append(recoveryErrors, err)
@@ -91,8 +95,5 @@ func beginTunnelConfiguration(ctx context.Context, manifest unixRuntimeManifest,
 }
 
 func lockTunnelConfiguration(ctx context.Context, root string) (func(), error) {
-	if runtime.GOOS != "linux" {
-		return func() {}, nil
-	}
 	return filelock.Acquire(ctx, filepath.Join(root, ".tunnel-configuration.lock"))
 }

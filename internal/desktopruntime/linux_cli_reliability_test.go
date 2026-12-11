@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,5 +125,85 @@ func TestExplicitTunnelTokenFileCannotFallBackToPreviousTunnel(t *testing.T) {
 	}
 	if got, err := configuredTunnelToken(root, ""); err != nil || got != "previous-token" {
 		t.Fatalf("stored token=%q err=%v", got, err)
+	}
+}
+
+func TestConfigureTunnelFailureRestoresServiceStates(t *testing.T) {
+	for _, initiallyRunning := range []bool{false, true} {
+		t.Run(fmt.Sprint(initiallyRunning), func(t *testing.T) {
+			root := t.TempDir()
+			health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+			defer health.Close()
+			port := health.URL[strings.LastIndex(health.URL, ":")+1:]
+			envPath := filepath.Join(root, "agentdock.env")
+			original := []byte("AGENTDOCK_HOST=127.0.0.1\nAGENTDOCK_PORT=" + port + "\nAGENTDOCK_AUTH_TOKEN=stable\n")
+			if err := os.WriteFile(envPath, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			tunnelPath := filepath.Join(root, "cloudflared.env")
+			originalTunnel := []byte("AGENTDOCK_TUNNEL_MODE=none\n")
+			if err := os.WriteFile(tunnelPath, originalTunnel, 0600); err != nil {
+				t.Fatal(err)
+			}
+			tokenPath := filepath.Join(root, "incoming-token")
+			if err := os.WriteFile(tokenPath, []byte("test-token"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			manifest := unixRuntimeManifest{ServiceManager: "systemd", ServiceName: "core", TunnelServiceName: "tunnel", AgentDockBinary: "/unused/agentdock", CloudflaredBinary: "/unused/cloudflared", EnvironmentFile: envPath, TunnelEnvironment: tunnelPath}
+			data, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "desktop-runtime.json"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			state := filepath.Join(root, "service-state")
+			if err := os.Mkdir(state, 0700); err != nil {
+				t.Fatal(err)
+			}
+			script := `#!/bin/sh
+case "$1" in
+ is-active) test -f "$SERVICE_STATE/$3" ;;
+ is-enabled) exit 1 ;;
+ stop) rm -f "$SERVICE_STATE/$2" ;;
+ restart) touch "$SERVICE_STATE/$2" ;;
+ start) exit 1 ;;
+ *) exit 1 ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(root, "systemctl"), []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+			t.Setenv("SERVICE_STATE", state)
+			if initiallyRunning {
+				for _, name := range []string{"core", "tunnel"} {
+					if err := os.WriteFile(filepath.Join(state, name), nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			err = platformConfigureTunnel(t.Context(), TunnelConfigureRequest{RuntimeRoot: root, Mode: "named", ServerURL: "https://new.example.com", TokenFile: tokenPath})
+			if err == nil {
+				t.Fatal("tunnel start failure ignored")
+			}
+			for _, service := range []string{"core", "tunnel"} {
+				_, err := os.Stat(filepath.Join(state, service))
+				if initiallyRunning && err != nil {
+					t.Fatalf("previously running service %s was not restored: %v", service, err)
+				}
+				if !initiallyRunning && !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("previously stopped service %s was left running: %v", service, err)
+				}
+			}
+
+			for path, want := range map[string][]byte{envPath: original, tunnelPath: originalTunnel} {
+				got, err := os.ReadFile(path)
+				if err != nil || string(got) != string(want) {
+					t.Fatalf("configuration restoration failed for %s: %v", path, err)
+				}
+			}
+
+		})
 	}
 }
