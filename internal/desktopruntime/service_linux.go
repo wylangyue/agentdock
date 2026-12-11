@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -42,8 +43,22 @@ func linuxServiceEnabled(ctx context.Context, manager, name string) bool {
 		_, err := runCommand(ctx, "systemctl", "is-enabled", "--quiet", name)
 		return err == nil
 	case "openrc":
-		_, err := runCommand(ctx, "rc-update", "show", "default")
-		return err == nil
+		output, err := runCommand(ctx, "rc-update", "show", "default")
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(output, "\n") {
+			service, runlevels, ok := strings.Cut(line, "|")
+			if strings.TrimSpace(service) != name || !ok {
+				continue
+			}
+			for _, level := range strings.Fields(runlevels) {
+				if level == "default" {
+					return true
+				}
+			}
+		}
+		return false
 	default:
 		return false
 	}

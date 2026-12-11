@@ -2,7 +2,10 @@
 
 package desktopruntime
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 func platformTunnelServiceActive(ctx context.Context, manifest unixRuntimeManifest) bool {
 	return linuxServiceActive(ctx, linuxServiceManager(manifest), manifest.TunnelServiceName)
@@ -22,6 +25,9 @@ func platformTunnelServiceSetEnabled(ctx context.Context, manifest unixRuntimeMa
 		}
 		_, err := runCommand(ctx, "systemctl", action, manifest.TunnelServiceName)
 		return err
+	}
+	if manager != "openrc" {
+		return errors.New("未检测到 systemd 或 OpenRC")
 	}
 	action := "del"
 	if enabled {

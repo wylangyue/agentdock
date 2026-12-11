@@ -2,7 +2,7 @@ package desktopruntime
 
 import (
 	"fmt"
-	"os"
+	"github.com/uvwt/agentdock/internal/fs/atomicfile"
 	"path/filepath"
 )
 
@@ -13,7 +13,7 @@ const isolatedCloudflaredConfig = "{}\n"
 // 使用有效的空 YAML 对象而不是零字节文件，避免 cloudflared 把正常启动记录为配置错误。
 func prepareCloudflaredTunnelArgs(root string, trailing ...string) ([]string, error) {
 	configPath := filepath.Join(root, "cloudflared-isolated.yml")
-	if err := os.WriteFile(configPath, []byte(isolatedCloudflaredConfig), 0o600); err != nil {
+	if err := atomicfile.Write(configPath, []byte(isolatedCloudflaredConfig), 0o600); err != nil {
 		return nil, fmt.Errorf("写入 cloudflared 隔离配置失败: %w", err)
 	}
 	arguments := []string{"--config", configPath, "tunnel", "--no-autoupdate"}

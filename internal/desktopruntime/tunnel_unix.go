@@ -17,6 +17,7 @@ import (
 
 	"github.com/uvwt/agentdock/internal/envstore"
 	"github.com/uvwt/agentdock/internal/fs/atomicfile"
+	processcontrol "github.com/uvwt/agentdock/internal/process"
 )
 
 func loadTunnelEnvironment(runtimeRoot string) (unixRuntimeManifest, string, map[string]string, error) {
@@ -90,6 +91,11 @@ func platformTunnelStatus(ctx context.Context, runtimeRoot string) (TunnelStatus
 }
 
 func platformTunnelAction(ctx context.Context, runtimeRoot, action string) error {
+	release, err := lockTunnelConfiguration(ctx, runtimeRoot)
+	if err != nil {
+		return err
+	}
+	defer release()
 	manifest, root, values, err := loadTunnelEnvironment(runtimeRoot)
 	if err != nil {
 		return err
@@ -117,7 +123,12 @@ func platformTunnelAction(ctx context.Context, runtimeRoot, action string) error
 	}
 }
 
-func platformConfigureTunnel(ctx context.Context, request TunnelConfigureRequest) error {
+func platformConfigureTunnel(ctx context.Context, request TunnelConfigureRequest) (returnErr error) {
+	release, err := lockTunnelConfiguration(ctx, request.RuntimeRoot)
+	if err != nil {
+		return err
+	}
+	defer release()
 	manifest, root, core, err := loadCoreEnvironment(request.RuntimeRoot)
 	if err != nil {
 		return err
@@ -128,24 +139,12 @@ func platformConfigureTunnel(ctx context.Context, request TunnelConfigureRequest
 			return err
 		}
 	}
-	if manifest.ServiceManager != "smappservice" {
-		if err := tunnelServiceAction(ctx, manifest, "stop"); err != nil && !strings.Contains(err.Error(), "not loaded") {
-			return err
-		}
-	}
-
 	mode := request.Mode
-	tunnelValues := map[string]string{"AGENTDOCK_TUNNEL_MODE": mode}
-	quickURL := filepath.Join(root, "quick-tunnel-url.txt")
-	_ = os.Remove(quickURL)
-	switch mode {
-	case "none":
-		delete(core, "AGENTDOCK_SERVER_URL")
-		core["AGENTDOCK_OAUTH_ENABLED"] = "false"
-	case "quick":
-		tunnelValues["AGENTDOCK_TUNNEL_TARGET"] = strings.TrimSuffix(healthURL(core), "/healthz")
-		prepareQuickTunnelCoreEnvironment(core)
-	case "named":
+	if mode != "none" && mode != "quick" && mode != "named" {
+		return errors.New("Tunnel 模式必须是 none、quick 或 named")
+	}
+	var origin, token string
+	if mode == "named" {
 		candidate := strings.TrimSpace(request.ServerURL)
 		if candidate == "" {
 			data, readErr := os.ReadFile(filepath.Join(root, "named-server-url.txt"))
@@ -154,15 +153,42 @@ func platformConfigureTunnel(ctx context.Context, request TunnelConfigureRequest
 			}
 			candidate = strings.TrimSpace(string(data))
 		}
-		origin, err := normalizeHTTPSOrigin(candidate)
+		origin, err = normalizeHTTPSOrigin(candidate)
 		if err != nil {
 			return err
 		}
+		token, err = configuredTunnelToken(root, request.TokenFile)
+		if err != nil {
+			return err
+		}
+	}
+
+	finish, err := beginTunnelConfiguration(ctx, manifest, root, request.RuntimeRoot)
+	if err != nil {
+		return err
+	}
+	defer func() { returnErr = finish(returnErr) }()
+
+	if manifest.ServiceManager != "smappservice" {
+		if err := tunnelServiceAction(ctx, manifest, "stop"); err != nil && !strings.Contains(err.Error(), "not loaded") {
+			return err
+		}
+	}
+
+	tunnelValues := map[string]string{"AGENTDOCK_TUNNEL_MODE": mode}
+	quickURL := filepath.Join(root, "quick-tunnel-url.txt")
+	if err := os.Remove(quickURL); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	switch mode {
+	case "none":
+		delete(core, "AGENTDOCK_SERVER_URL")
+		core["AGENTDOCK_OAUTH_ENABLED"] = "false"
+	case "quick":
+		tunnelValues["AGENTDOCK_TUNNEL_TARGET"] = strings.TrimSuffix(healthURL(core), "/healthz")
+		prepareQuickTunnelCoreEnvironment(core)
+	case "named":
 		if err := atomicfile.Write(filepath.Join(root, "named-server-url.txt"), []byte(origin+"\n"), 0o600); err != nil {
-			return err
-		}
-		token, err := configuredTunnelToken(root, request.TokenFile)
-		if err != nil {
 			return err
 		}
 		if err := atomicfile.Write(filepath.Join(root, "cloudflare-tunnel-token"), []byte(token+"\n"), 0o600); err != nil {
@@ -188,7 +214,7 @@ func platformConfigureTunnel(ctx context.Context, request TunnelConfigureRequest
 		return nil
 	}
 	if mode != "none" {
-		return tunnelServiceAction(ctx, manifest, "start")
+		return verifiedTunnelServiceAction(ctx, manifest, "start")
 	}
 	return nil
 }
@@ -230,7 +256,7 @@ func quickTunnelCoreReady(core map[string]string, publicURL string) bool {
 
 func normalizeHTTPSOrigin(raw string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery || strings.Trim(parsed.Path, "/") != "" {
 		return "", errors.New("Named Tunnel 公网地址必须是有效的 HTTPS Origin")
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
@@ -238,13 +264,19 @@ func normalizeHTTPSOrigin(raw string) (string, error) {
 }
 
 func configuredTunnelToken(root, tokenFile string) (string, error) {
-	paths := []string{strings.TrimSpace(tokenFile), filepath.Join(root, "cloudflare-tunnel-token")}
+	paths := []string{filepath.Join(root, "cloudflare-tunnel-token")}
+	if strings.TrimSpace(tokenFile) != "" {
+		paths = []string{strings.TrimSpace(tokenFile)}
+	}
 	for _, path := range paths {
 		if path == "" {
 			continue
 		}
 		data, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
+			if strings.TrimSpace(tokenFile) != "" {
+				return "", err
+			}
 			continue
 		}
 		if err != nil {
@@ -314,19 +346,38 @@ func platformLaunchTunnel(ctx context.Context, runtimeRoot string) error {
 		command.Env = append(os.Environ(), "TUNNEL_TOKEN="+token)
 		command.Stdout = stdout
 		command.Stderr = stderr
-		return command.Run()
+		runErr := command.Run()
+		if runErr == nil && ctx.Err() == nil {
+			return errors.New("Named Tunnel 意外退出")
+		}
+		return runErr
 	default:
 		return nil
 	}
 }
 
-func runQuickTunnel(ctx context.Context, manifest unixRuntimeManifest, root, runtimeRoot, target string, logOutput io.Writer) error {
+func runQuickTunnel(ctx context.Context, manifest unixRuntimeManifest, root, runtimeRoot, target string, logOutput io.Writer) (returnErr error) {
 	arguments, err := prepareCloudflaredTunnelArgs(root, "--url", target)
 	if err != nil {
 		return err
 	}
+	if err := os.Remove(filepath.Join(root, "quick-tunnel-url.txt")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
 	command := exec.CommandContext(ctx, manifest.CloudflaredBinary, arguments...)
+	processcontrol.Configure(command)
+	command.Cancel = func() error {
+		controller, err := processcontrol.Attach(command)
+		if err != nil {
+			return err
+		}
+		return controller.Terminate()
+	}
+	command.WaitDelay = 2 * time.Second
 	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
 	command.Stdout = writer
 	command.Stderr = writer
 	if err := command.Start(); err != nil {
@@ -338,9 +389,38 @@ func runQuickTunnel(ctx context.Context, manifest unixRuntimeManifest, root, run
 		_ = writer.Close()
 	}()
 
+	coreTouched := false
+	defer func() {
+		// Closing the reader also releases os/exec's output copier after scanner errors.
+		_ = reader.Close()
+		select {
+		case runErr := <-wait:
+			returnErr = errors.Join(returnErr, runErr)
+		default:
+			stopErr := command.Cancel()
+			if errors.Is(stopErr, os.ErrProcessDone) {
+				stopErr = nil
+			}
+			returnErr = errors.Join(returnErr, stopErr, <-wait)
+		}
+		if returnErr == nil && ctx.Err() == nil {
+			returnErr = errors.New("Quick Tunnel 意外退出")
+		}
+		if coreTouched && ctx.Err() == nil {
+			returnErr = errors.Join(returnErr, invalidateQuickTunnelPublicState(ctx, manifest, root, runtimeRoot))
+		} else if ctx.Err() != nil {
+			// The owning service is stopping. Withdraw readiness without starting Core.
+			removeErr := os.Remove(filepath.Join(root, "quick-tunnel-url.txt"))
+			if !errors.Is(removeErr, os.ErrNotExist) {
+				returnErr = errors.Join(returnErr, removeErr)
+			}
+		}
+	}()
+
 	addressApplied := false
 	quickURLParser := quickTunnelLogParser{}
 	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 64<<10), 1<<20)
 	for scanner.Scan() {
 		line := scanner.Text()
 		fmt.Fprintln(logOutput, line)
@@ -353,37 +433,26 @@ func runQuickTunnel(ctx context.Context, manifest unixRuntimeManifest, root, run
 		}
 		_, _, core, err := loadCoreEnvironment(runtimeRoot)
 		if err != nil {
-			_ = command.Process.Kill()
 			return err
 		}
 		core["AGENTDOCK_SERVER_URL"] = publicURL
 		core["AGENTDOCK_OAUTH_ENABLED"] = "true"
 		if err := writeEnvironment(manifest.EnvironmentFile, core); err != nil {
-			_ = command.Process.Kill()
 			return err
 		}
+		coreTouched = true
 		if err := platformServiceAction(ctx, runtimeRoot, "restart"); err != nil {
-			_ = command.Process.Kill()
 			return err
 		}
 		if err := atomicfile.Write(filepath.Join(root, "quick-tunnel-url.txt"), []byte(publicURL+"\n"), 0o600); err != nil {
-			_ = command.Process.Kill()
 			return err
 		}
 		addressApplied = true
 	}
 	if err := scanner.Err(); err != nil {
-		_ = command.Process.Kill()
 		return err
 	}
-	runErr := <-wait
-	if addressApplied && ctx.Err() == nil {
-		// Windows supervisor 在 cloudflared 意外退出时会立即撤销旧地址；Unix 也保持同一语义，
-		// 避免 launchd/systemd 重试窗口里继续把已经失效的地址暴露为 ready。
-		cleanupErr := invalidateQuickTunnelPublicState(ctx, manifest, root, runtimeRoot)
-		return errors.Join(runErr, cleanupErr)
-	}
-	return runErr
+	return nil
 }
 
 func tunnelServiceActive(ctx context.Context, manifest unixRuntimeManifest) bool {
