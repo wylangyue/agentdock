@@ -331,19 +331,36 @@ func platformLaunchTunnel(ctx context.Context, runtimeRoot string) error {
 		}
 		return runQuickTunnel(ctx, manifest, root, runtimeRoot, target, stdout)
 	case "named":
-		token := strings.TrimSpace(values["TUNNEL_TOKEN"])
-		if token == "" {
-			token, err = configuredTunnelToken(root, "")
+		var arguments []string
+		token := ""
+		if configPath := strings.TrimSpace(values["AGENTDOCK_TUNNEL_CONFIG"]); configPath != "" {
+			if !filepath.IsAbs(configPath) {
+				configPath = filepath.Join(root, configPath)
+			}
+			arguments = []string{"--config", configPath, "tunnel", "--no-autoupdate", "run"}
+		} else {
+			token = strings.TrimSpace(values["TUNNEL_TOKEN"])
+			if token == "" {
+				token, err = configuredTunnelToken(root, "")
+				if err != nil {
+					return err
+				}
+			}
+			arguments, err = prepareCloudflaredTunnelArgs(root, "run")
 			if err != nil {
 				return err
 			}
 		}
-		arguments, err := prepareCloudflaredTunnelArgs(root, "run")
-		if err != nil {
-			return err
-		}
 		command := exec.CommandContext(ctx, manifest.CloudflaredBinary, arguments...)
-		command.Env = append(os.Environ(), "TUNNEL_TOKEN="+token)
+		for _, entry := range os.Environ() {
+			if !strings.HasPrefix(entry, "TUNNEL_TOKEN=") {
+				command.Env = append(command.Env, entry)
+			}
+		}
+		if token != "" {
+			command.Env = append(command.Env, "TUNNEL_TOKEN="+token)
+		}
+
 		command.Stdout = stdout
 		command.Stderr = stderr
 		runErr := command.Run()

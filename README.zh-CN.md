@@ -34,6 +34,8 @@ sudo ./bin/agentdock tunnel configure --runtime-root /etc/agentdock --mode none
 
 Named Tunnel 的 `--server-url` 使用 HTTPS Origin，例如 `https://agent.example.com`。Token 文件保存 Cloudflare 提供的 Tunnel Token。显式指定的 Token 文件缺失时，命令返回错误。省略 `--token-file` 时，命令读取运行配置目录中的 `cloudflare-tunnel-token`。
 
+已有本地凭据文件与 ingress 配置的 Named Tunnel，可在 `cloudflared.env` 中设置 `AGENTDOCK_TUNNEL_CONFIG` 指向原有 YAML 配置。`tunnel launch` 会使用该配置启动 cloudflared。通过 `tunnel configure --mode named --token-file ...` 配置时，运行配置会切换为 Token 方式。
+
 ## 已合入的可靠性修复
 
 - 配置前校验 Named Tunnel 的 Origin 和 Token 文件。

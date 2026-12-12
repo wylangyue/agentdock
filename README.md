@@ -34,6 +34,8 @@ sudo ./bin/agentdock tunnel configure --runtime-root /etc/agentdock --mode none
 
 For Named Tunnel, `--server-url` accepts an HTTPS origin such as `https://agent.example.com`. The token file contains the Tunnel Token supplied by Cloudflare. A missing explicitly selected token file produces an error. Omitting `--token-file` reads `cloudflare-tunnel-token` from the runtime configuration directory.
 
+For an existing Named Tunnel with a local credentials file and ingress configuration, set `AGENTDOCK_TUNNEL_CONFIG` in `cloudflared.env` to the existing YAML configuration path. `tunnel launch` starts cloudflared with that configuration. Running `tunnel configure --mode named --token-file ...` switches the runtime configuration to token authentication.
+
 ## Included reliability fixes
 
 - Validate the Named Tunnel origin and token file before configuration changes.
