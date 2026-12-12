@@ -1,3 +1,52 @@
+# Linux CLI and Cloudflare Tunnel
+
+This repository is based on `uvwt/agentdock`. Current maintenance covers Linux CLI service management and Cloudflare Tunnel configuration, lifecycle, autostart, and failure recovery.
+
+## Build from this repository
+
+The reliability fixes are available in this repository's `main` branch. Build from source to use them. Building requires Go 1.26.5 or newer and Make.
+
+```sh
+git clone https://github.com/wylangyue/agentdock.git
+cd agentdock
+make build
+./bin/agentdock version --json
+```
+
+The executable is written to `bin/agentdock`. Source builds use `0.0.0-dev` by default and include the source commit. Install the executable at the path used by your service, then restart that service to activate the new program.
+
+## Common Linux CLI commands
+
+The runtime configuration directory is selected through `--runtime-root`, then `AGENTDOCK_RUNTIME_ROOT`, then `/etc/agentdock`. It contains `agentdock.env`, `cloudflared.env`, and an optional `desktop-runtime.json` manifest. Custom deployments need a manifest matching their actual file paths and service names.
+
+These management commands require permission to read the runtime configuration and control systemd/OpenRC. Run service processes under a dedicated account without sudo privileges.
+
+```sh
+sudo ./bin/agentdock service status --runtime-root /etc/agentdock
+sudo ./bin/agentdock service restart --runtime-root /etc/agentdock
+sudo ./bin/agentdock tunnel status --runtime-root /etc/agentdock
+sudo ./bin/agentdock tunnel configure --runtime-root /etc/agentdock --mode quick
+sudo ./bin/agentdock tunnel configure --runtime-root /etc/agentdock --mode named --server-url https://agent.example.com --token-file /secure/path/tunnel-token
+sudo ./bin/agentdock tunnel restart --runtime-root /etc/agentdock
+sudo ./bin/agentdock tunnel autostart --runtime-root /etc/agentdock --enabled true
+sudo ./bin/agentdock tunnel configure --runtime-root /etc/agentdock --mode none
+```
+
+For Named Tunnel, `--server-url` accepts an HTTPS origin such as `https://agent.example.com`. The token file contains the Tunnel Token supplied by Cloudflare. A missing explicitly selected token file produces an error. Omitting `--token-file` reads `cloudflare-tunnel-token` from the runtime configuration directory.
+
+## Included reliability fixes
+
+- Validate the Named Tunnel origin and token file before configuration changes.
+- Serialize Linux tunnel configuration and lifecycle operations. Restore the previous configuration, file permissions, and service running/stopped states when configuration fails.
+- Withdraw stale Quick Tunnel readiness on startup, reap child processes on error paths, and bound log line reads.
+- Report unexpected Quick/Named Tunnel exits as failures so the service manager can apply its configured restart policy. Start operations verify that the service remains running.
+- Check OpenRC autostart for the requested service in the `default` runlevel. Reject autostart operations when the service manager is unavailable.
+- Write cloudflared's isolated configuration atomically.
+
+Validation includes the full Go test suite, race detection for affected packages, static analysis, and Linux CLI entrypoint checks. Tunnel failure scenarios use simulated cloudflared and service managers.
+
+---
+
 <div align="center">
 
 English | [简体中文](./README.zh-CN.md)

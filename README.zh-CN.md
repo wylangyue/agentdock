@@ -1,3 +1,52 @@
+# Linux CLI 与 Cloudflare Tunnel
+
+本仓库基于 `uvwt/agentdock`，当前维护范围为 Linux CLI 的服务管理和 Cloudflare Tunnel 的配置、启停、自启及故障恢复。
+
+## 从本仓库构建
+
+`main` 包含本分支的可靠性修复。使用这些修复时，从本仓库源码构建程序。构建需要 Go 1.26.5 或更新版本，以及 Make。
+
+```sh
+git clone https://github.com/wylangyue/agentdock.git
+cd agentdock
+make build
+./bin/agentdock version --json
+```
+
+构建产物位于 `bin/agentdock`，默认版本标识为 `0.0.0-dev`，同时携带源码提交信息。部署时将该产物安装到服务实际使用的可执行文件路径，并重启对应服务使新程序生效。
+
+## Linux CLI 常用命令
+
+运行配置目录的选择顺序为 `--runtime-root`、`AGENTDOCK_RUNTIME_ROOT`、`/etc/agentdock`。该目录保存 `agentdock.env`、`cloudflared.env` 和可选的 `desktop-runtime.json` 运行清单。自定义部署需要填写与实际文件路径及服务名称一致的清单。
+
+以下管理命令需要读取运行配置和控制 systemd/OpenRC 的权限。服务进程应使用独立、无 sudo 权限的账户。
+
+```sh
+sudo ./bin/agentdock service status --runtime-root /etc/agentdock
+sudo ./bin/agentdock service restart --runtime-root /etc/agentdock
+sudo ./bin/agentdock tunnel status --runtime-root /etc/agentdock
+sudo ./bin/agentdock tunnel configure --runtime-root /etc/agentdock --mode quick
+sudo ./bin/agentdock tunnel configure --runtime-root /etc/agentdock --mode named --server-url https://agent.example.com --token-file /secure/path/tunnel-token
+sudo ./bin/agentdock tunnel restart --runtime-root /etc/agentdock
+sudo ./bin/agentdock tunnel autostart --runtime-root /etc/agentdock --enabled true
+sudo ./bin/agentdock tunnel configure --runtime-root /etc/agentdock --mode none
+```
+
+Named Tunnel 的 `--server-url` 使用 HTTPS Origin，例如 `https://agent.example.com`。Token 文件保存 Cloudflare 提供的 Tunnel Token。显式指定的 Token 文件缺失时，命令返回错误。省略 `--token-file` 时，命令读取运行配置目录中的 `cloudflare-tunnel-token`。
+
+## 已合入的可靠性修复
+
+- 配置前校验 Named Tunnel 的 Origin 和 Token 文件。
+- 串行执行 Linux tunnel 配置和启停操作。配置流程失败时恢复原配置、文件权限及服务原先的启停状态。
+- Quick Tunnel 每次启动时撤销旧就绪文件，错误路径回收子进程，并对日志行设置读取上限。
+- Quick/Named Tunnel 意外退出时返回失败，服务管理器可按配置的重启策略处理。启动命令会检查服务是否保持运行。
+- OpenRC 自启状态按指定服务及 `default` runlevel 判断。服务管理器缺失时，自启操作返回错误。
+- 通过原子写入更新 cloudflared 隔离配置。
+
+验证包含全量 Go 测试、相关包竞态检测、静态检查和 Linux CLI 入口测试。隧道故障场景使用模拟 cloudflared 和服务管理器。
+
+---
+
 <div align="center">
 
 [English](./README.md) | 简体中文
