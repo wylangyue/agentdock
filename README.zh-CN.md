@@ -1,10 +1,10 @@
-# Linux CLI 与 Cloudflare Tunnel
+# AgentDock Linux CLI、项目授权与 Cloudflare Tunnel
 
-本仓库基于 `uvwt/agentdock`，当前维护范围为 Linux CLI 的服务管理和 Cloudflare Tunnel 的配置、启停、自启及故障恢复。
+本分支基于 `uvwt/agentdock`，维护 Linux 服务管理、按项目临时写入授权和 Cloudflare Tunnel 的配置、启停、自启及故障恢复。
 
 ## 从本仓库构建
 
-`main` 包含本分支的可靠性修复。使用这些修复时，从本仓库源码构建程序。构建需要 Go 1.26.5 或更新版本，以及 Make。
+`main` 包含本分支的可靠性修复。使用这些修复时，从本仓库源码构建程序。构建需要 Go 1.26.11 或更新版本，以及 Make。
 
 ```sh
 git clone https://github.com/wylangyue/agentdock.git
@@ -14,6 +14,23 @@ make build
 ```
 
 构建产物位于 `bin/agentdock`，默认版本标识为 `0.0.0-dev`，同时携带源码提交信息。部署时将该产物安装到服务实际使用的可执行文件路径，并重启对应服务使新程序生效。
+
+## Linux 临时写入授权（可选）
+
+配置只读工作区后，管理员可以在任务执行期间临时开放一个项目目录。所有连接到该服务的会话共享权限，默认 600 秒，最长 3600 秒。到期或撤销只会停止后续写入，已完成的修改会保留。
+
+`make build` 只构建主程序。请先阅读[部署与授权指南](docs/linux-project-access.md)，单独安装管理脚本并检查 systemd 隔离配置。以下示例在服务器管理终端执行。
+
+```sh
+sudo agentdock-access status
+sudo agentdock-access grant /home/ubuntu/example-project 600
+# 任务完成后提前收回权限
+sudo agentdock-access revoke
+```
+
+## 升级提示
+
+已合并上游 `f09dd6f`，包含 OAuth 刷新、MCP 权限声明、运行时接口访问控制及文件操作修复。升级后请刷新客户端工具列表，检查依赖 `evolve`、`private_note_manage` 或工作流模板的 `template_version` 参数、`retire` 操作的自动化。新版已移除这些接口。
 
 ## Linux CLI 常用命令
 

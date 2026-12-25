@@ -1,10 +1,10 @@
-# Linux CLI and Cloudflare Tunnel
+# AgentDock Linux CLI, project access and Cloudflare Tunnel
 
-This repository is based on `uvwt/agentdock`. Current maintenance covers Linux CLI service management and Cloudflare Tunnel configuration, lifecycle, autostart, and failure recovery.
+This fork of `uvwt/agentdock` maintains Linux service management, temporary project write access, and Cloudflare Tunnel configuration, lifecycle, autostart and recovery.
 
 ## Build from this repository
 
-The reliability fixes are available in this repository's `main` branch. Build from source to use them. Building requires Go 1.26.5 or newer and Make.
+The reliability fixes are available in this repository's `main` branch. Build from source to use them. Building requires Go 1.26.11 or newer and Make.
 
 ```sh
 git clone https://github.com/wylangyue/agentdock.git
@@ -14,6 +14,23 @@ make build
 ```
 
 The executable is written to `bin/agentdock`. Source builds use `0.0.0-dev` by default and include the source commit. Install the executable at the path used by your service, then restart that service to activate the new program.
+
+## Temporary Linux project access (optional)
+
+With a read-only workspace configured, a local administrator can grant write access to one project while a task is running. All sessions on the service share the grant. It lasts 600 seconds by default and up to 3600 seconds. Revocation stops future writes and preserves completed changes.
+
+`make build` builds the main executable only. Follow the [deployment and access guide](docs/linux-project-access.en.md) to install the helper separately and verify systemd isolation. Run these examples in the server administrator's terminal.
+
+```sh
+sudo agentdock-access status
+sudo agentdock-access grant /home/ubuntu/example-project 600
+# Revoke early when the task finishes
+sudo agentdock-access revoke
+```
+
+## Upgrade notes
+
+The merge through upstream `f09dd6f` includes OAuth refresh fixes, MCP scope handling, runtime access checks and file operation fixes. Refresh the client tool list after upgrading. Review automations that use the removed `evolve` and `private_note_manage` tools or the old workflow template parameter `template_version` or action `retire`.
 
 ## Common Linux CLI commands
 
