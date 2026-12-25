@@ -238,8 +238,12 @@ func (c *Config) Normalize() error {
 		if !info.IsDir() {
 			return fmt.Errorf("%s is not a directory: %s", path.label, cleaned)
 		}
-		if err := securepath.EnsurePrivate(cleaned); err != nil {
-			return fmt.Errorf("secure %s %s: %w", path.label, cleaned, err)
+		// A shared workspace may be mounted read-only and managed by its owner.
+		// Always secure the private state directory, even in shared workspace mode.
+		if path.value != &c.AgentDockDefaultDir || os.Getenv("AGENTDOCK_PRESERVE_WORKSPACE_MODE") != "1" {
+			if err := securepath.EnsurePrivate(cleaned); err != nil {
+				return fmt.Errorf("secure %s %s: %w", path.label, cleaned, err)
+			}
 		}
 		*path.value = cleaned
 	}
