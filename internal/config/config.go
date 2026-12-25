@@ -71,6 +71,7 @@ func mcpAppsModeFromEnv() (MCPAppsMode, error) {
 type Config struct {
 	AgentDockHome                string
 	AgentDockDefaultDir          string
+	PreserveWorkspacePermissions bool
 	CommandEnvFromEnv            map[string]string
 	Host                         string
 	Port                         int
@@ -109,6 +110,10 @@ type ACPProfile struct {
 }
 
 func FromEnv() (Config, error) {
+	preservePermissions, err := getenvBool("AGENTDOCK_PRESERVE_WORKSPACE_PERMISSIONS", false)
+	if err != nil {
+		return Config{}, err
+	}
 	port, err := getenvInt("AGENTDOCK_PORT", 8765)
 	if err != nil {
 		return Config{}, err
@@ -178,6 +183,7 @@ func FromEnv() (Config, error) {
 	return Config{
 		AgentDockHome:                strings.TrimSpace(os.Getenv("AGENTDOCK_HOME")),
 		AgentDockDefaultDir:          strings.TrimSpace(os.Getenv("AGENTDOCK_DEFAULT_DIR")),
+		PreserveWorkspacePermissions: preservePermissions,
 		CommandEnvFromEnv:            commandEnvFromEnv,
 		Host:                         getenv("AGENTDOCK_HOST", "127.0.0.1"),
 		Port:                         port,
@@ -237,6 +243,11 @@ func (c *Config) Normalize() error {
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("%s is not a directory: %s", path.label, cleaned)
+		}
+		// Shared workspaces can be managed by another account. Always secure the state directory.
+		if path.value == &c.AgentDockDefaultDir && c.PreserveWorkspacePermissions {
+			*path.value = cleaned
+			continue
 		}
 		if err := securepath.EnsurePrivate(cleaned); err != nil {
 			return fmt.Errorf("secure %s %s: %w", path.label, cleaned, err)
