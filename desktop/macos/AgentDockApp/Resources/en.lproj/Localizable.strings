@@ -334,6 +334,7 @@
 "%@ background registration returned an unknown state after the update." = "%@ background registration returned an unknown state after the update.";
 "AgentDock Core needs background-item approval in System Settings." = "AgentDock Core needs background-item approval in System Settings.";
 "AgentDock Tunnel needs background-item approval in System Settings." = "AgentDock Tunnel needs background-item approval in System Settings.";
+"If Accessibility, Screen Recording, or Automation permissions stop working after this update, re-enable AgentDock in System Settings → Privacy & Security." = "If Accessibility, Screen Recording, or Automation permissions stop working after this update, re-enable AgentDock in System Settings → Privacy & Security.";
 "The active AgentDock App version %@ does not match the update target %@." = "The active AgentDock App version %@ does not match the update target %@.";
 "AgentDock update transaction did not report a final result. Recovery state was preserved." = "AgentDock update transaction did not report a final result. Recovery state was preserved.";
 "AgentDock update transaction final result did not match the pending update. Recovery state was preserved." = "AgentDock update transaction final result did not match the pending update. Recovery state was preserved.";
@@ -505,6 +506,8 @@
 "Specified CDP" = "Specified CDP";
 "Temporary public address" = "Temporary public address";
 "Add custom Coding Agent" = "Add custom Coding Agent";
+"Maximum concurrent tasks: %d" = "Maximum concurrent tasks: %d";
+"Maximum concurrent tasks must be a whole number from 1 to 8." = "Maximum concurrent tasks must be a whole number from 1 to 8.";
 "Use NexusDock for the simplest connection experience. Advanced options are available when needed." = "Use NexusDock for the simplest connection experience. Advanced options are available when needed.";
 "Recommended connection" = "Recommended connection";
 "Connect this device to NexusDock." = "Connect this device to NexusDock.";

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/uvwt/agentdock/internal/config"
-	"github.com/uvwt/agentdock/internal/evolution"
 	toolacp "github.com/uvwt/agentdock/internal/tool/acp"
 	toolcommand "github.com/uvwt/agentdock/internal/tool/command"
 	toolcontract "github.com/uvwt/agentdock/internal/tool/contract"
@@ -79,8 +78,7 @@ func TestTypedToolRequestFieldsMatchPublishedSchemas(t *testing.T) {
 		{name: toolcommand.ToolSessionObserve, request: toolcommand.SessionObserveRequest{}, exact: true},
 		{name: toolcommand.ToolSessionAct, request: toolcommand.SessionActRequest{}, exact: true},
 		{name: tooltask.ToolTaskManage, request: tooltask.ManageRequest{}, exact: true},
-		{name: "workflow_template_manage", request: tooltask.WorkflowRequest{}},
-		{name: evolution.ToolName, request: evolution.Request{}},
+		{name: tooltask.ToolWorkflowTemplateManage, request: tooltask.WorkflowRequest{}, exact: true},
 		{name: toolacp.ToolSession, request: toolacp.SessionRequest{}, exact: true},
 		{name: toolacp.ToolPrompt, request: toolacp.PromptRequest{}, exact: true},
 		{name: toolacp.ToolInteraction, request: toolacp.InteractionRequest{}, exact: true},
@@ -95,7 +93,6 @@ func TestTypedToolRequestFieldsMatchPublishedSchemas(t *testing.T) {
 		{name: "recall_read", request: toolrecall.ReadRequest{}},
 		{name: "recall_write", request: toolrecall.WriteRequest{}},
 		{name: "recall_maintain", request: toolrecall.MaintainRequest{}},
-		{name: "private_note_manage", request: toolrecall.PrivateNoteRequest{}},
 	}
 
 	for _, test := range tests {

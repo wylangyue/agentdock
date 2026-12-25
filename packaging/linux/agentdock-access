@@ -1,183 +1,142 @@
 #!/usr/bin/python3 -I
-"""Local administrator control of one temporary AgentDock project mount."""
-import argparse
+"""Local administrator switch for the Ubuntu AgentDock system service."""
 import fcntl
 import json
 import os
 from pathlib import Path
 import pwd
-import re
 import secrets
 import subprocess
 import sys
 import syslog
 import time
 
-HOME = Path("/home/reyin")
-STATE = Path("/run/agentdock-access")
-LEASE = STATE / "active"
-PROGRAM = "/usr/local/bin/agentdock-access"
-SERVICE = "agentdock.service"
-OWNER = pwd.getpwnam("reyin")
-AGENT = pwd.getpwnam("agentdock")
-BLOCKED = {"agentdock", "githubcli", "backups"}
 os.environ.clear()
 os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
 os.chdir("/")
+os.umask(0o077)
+home = Path("/home/ubuntu")
+runtime = Path("/run/agentdock-access")
+state = runtime / "grant"
+cli = "/usr/local/sbin/agentdock-access"
+owner = pwd.getpwnam("ubuntu")
+svc = pwd.getpwnam("svc-agentdock")
 
 
-def run(*args, **kw):
-    return subprocess.run(args, check=True, text=True, **kw)
+def run(*args):
+    return subprocess.check_output(args, text=True, timeout=20).strip()
 
 
-def project(raw):
-    path = Path(raw)
-    if not path.is_relative_to(HOME) or path == HOME or str(path) != raw:
-        raise ValueError("请指定 /home/reyin 下的完整项目目录路径")
-    parts = path.relative_to(HOME).parts
-    if parts[0] in BLOCKED or any(not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", p) for p in parts):
-        raise ValueError("禁止授权隐藏路径、服务目录、凭据目录、备份或特殊路径")
-    return path
+def instance():
+    return run("systemctl", "show", "agentdock.service", "-p", "InvocationID", "--value")
 
 
 def namespace():
-    pid = run("systemctl", "show", SERVICE, "-p", "MainPID", "--value",
-              stdout=subprocess.PIPE).stdout.strip()
-    if pid == "0":
-        return None
-    ns = Path("/proc", pid, "ns/mnt")
-    if os.path.samefile(ns, "/proc/1/ns/mnt"):
-        raise ValueError("服务未启用独立挂载空间")
-    return (pid, os.readlink(ns))
+    pid = run("systemctl", "show", "agentdock.service", "-p", "MainPID", "--value")
+    if not pid.isdecimal() or int(pid) < 2 or os.stat("/proc/" + pid).st_uid != svc.pw_uid:
+        raise RuntimeError("AgentDock dedicated service is not running")
+    fd = os.open("/proc/" + pid + "/ns/mnt", os.O_RDONLY)
+    if os.fstat(fd).st_ino == os.stat("/proc/1/ns/mnt").st_ino:
+        raise RuntimeError("service has no private mount namespace")
+
+    def inside(*args):
+        return subprocess.check_output(
+            ["nsenter", "--mount=/proc/self/fd/" + str(fd), "--", *args],
+            text=True, pass_fds=(fd,), timeout=10).strip()
+    return inside
 
 
-def mounted(pid, path):
-    for line in Path("/proc", str(pid), "mountinfo").read_text().splitlines():
-        fields = line.split()
-        if fields[4] == str(path):
-            return set(fields[5].split(","))
-    return set()
+def log(msg):
+    print(msg, flush=True)
+    syslog.syslog(syslog.LOG_NOTICE, msg)
 
 
-def request(args):
-    path = project(args.path)
-    print(f"请在服务器本机执行 sudo {PROGRAM} grant {path} {args.mode} 600", flush=True)
-    for _ in range(300):
-        flags = mounted("self", path)
-        if "idmapped" in flags and (args.mode in flags or "rw" in flags):
-            print("授权已生效，请重试操作")
-            return
-        time.sleep(1)
-    raise ValueError("等待授权超时，未执行操作")
-
-
-def log(message):
-    syslog.syslog(syslog.LOG_NOTICE, message)
-    print(message)
-
-
-def revoke(lease, ns):
-    path = lease["path"]
-    if ns and list(ns) == lease["ns"]:
-        # A busy mount can keep file descriptors alive. Stop the entire
-        # service cgroup in that case instead of using lazy unmount.
-        if "idmapped" in mounted(ns[0], path):
-            try:
-                run("nsenter", "-m", "-t", ns[0], "--", "umount", "-i", path)
-            except subprocess.CalledProcessError:
-                log("授权目录仍在使用，重启 AgentDock 以关闭现有文件句柄")
-                run("systemctl", "restart", SERVICE)
-        else:
-            # A host rename can move the mount away from the approved path.
-            # Destroy the namespace instead of following a replacement path.
-            log("挂载路径已变化，重启 AgentDock 以清除授权")
-            run("systemctl", "restart", SERVICE)
-    LEASE.unlink(missing_ok=True)
-    log(f"已撤销 {path} ({lease['id']})")
-
-
-def grant(args, ns):
-    path = project(args.path)
-    if not ns or not 5 <= args.seconds <= 3600:
-        raise ValueError("服务须运行，授权时长为 5 到 3600 秒")
-    enter = ["nsenter", "-m", "-t", ns[0], "--"]
-    for p in [path, *path.parents]:
-        if p == HOME:
-            break
-        if p.is_symlink() or not p.is_dir() or p.stat().st_uid != OWNER.pw_uid or mounted(ns[0], p):
-            raise ValueError(f"仅允许 reyin 拥有的普通项目目录，不能包含挂载点或符号链接 {p}")
-    run(*enter, "runuser", "-u", AGENT.pw_name, "--", "test", "-x", path.parent)
-    key = secrets.token_hex(12)
-    lease = dict(path=str(path), mode=args.mode, ns=ns, id=key,
-                 until=time.clock_gettime(time.CLOCK_BOOTTIME) + args.seconds)
-    run(*enter, "mount", "--make-private", HOME)
-    # Schedule expiry before exposing anything. The lock serializes expiry
-    # with setup; a stale timer cannot revoke a subsequent lease.
-    run("systemd-run", "--quiet", "--collect", "--unit=agentdock-expire-" + key,
-        "--on-active=" + str(args.seconds) + "s", "--timer-property=AccuracySec=1s",
-        "--property=Restart=on-failure", "--property=RestartSec=3s",
-        PROGRAM, "expire", key)
-    LEASE.write_text(json.dumps(lease))
+def revoke(g):
+    path = g["path"]
     try:
-        run(*enter, "mount", "-i", "--bind",
-            "--map-users", f"{OWNER.pw_uid}:{AGENT.pw_uid}:1",
-            "--map-groups", f"{OWNER.pw_gid}:{AGENT.pw_gid}:1",
-            "-o", "nodev,nosuid," + args.mode, path, path)
-        if not {"idmapped", "nodev", "nosuid", args.mode} <= mounted(ns[0], path):
-            raise ValueError("挂载验证失败")
-        run(*enter, "runuser", "-u", AGENT.pw_name, "--", "test", "-x", path)
-    except BaseException:
-        if "idmapped" in mounted(ns[0], path):
-            revoke(lease, ns)
-        else:
-            LEASE.unlink(missing_ok=True)
-        raise
-    log(f"已授权 {path} {args.mode} {args.seconds} 秒 ({key})")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("grant", "request"):
-        cmd = sub.add_parser(action)
-        cmd.add_argument("path")
-        cmd.add_argument("mode", choices=("ro", "rw"))
-        if action == "grant":
-            cmd.add_argument("seconds", type=int, nargs="?", default=600)
-    sub.add_parser("status")
-    sub.add_parser("revoke")
-    sub.add_parser("expire").add_argument("key")
-    args = parser.parse_args()
-    if args.action == "request":
-        return request(args)
-    if os.geteuid():
-        raise ValueError("仅本机管理员可控制授权")
-    os.umask(0o077)
-    STATE.mkdir(mode=0o700, exist_ok=True)
-    with (STATE / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        lease = json.loads(LEASE.read_text()) if LEASE.exists() else None
-        if args.action == "expire" and (not lease or lease["id"] != args.key):
-            return
         ns = namespace()
-        if lease and (not ns or lease["ns"] != list(ns)):
-            LEASE.unlink()
-            lease = None
-        if args.action == "grant":
-            if lease:
-                raise ValueError("已有授权，请先 revoke")
-            grant(args, ns)
-        elif not lease:
-            print("无临时授权")
-        elif args.action == "status":
-            left = max(0, int(lease["until"] - time.clock_gettime(time.CLOCK_BOOTTIME)))
-            print(lease["path"], lease["mode"], f"剩余约 {left} 秒")
-        else:
-            revoke(lease, ns)
+        if instance() == g["instance"]:
+            # Make even retained directory descriptors read-only before detaching.
+            ns("mount", "-in", "-o", "remount,bind,ro,nosuid,nodev", path)
+            ns("umount", "-inl", path)
+    except Exception:
+        # Busy writers or a failed detach must not extend the lease.
+        if instance() == g["instance"]:
+            log("Revocation requires restarting agentdock.service")
+            run("systemctl", "restart", "agentdock.service")
+    state.unlink(missing_ok=True)
+    log("Read-only restored: " + path)
 
 
-if __name__ == "__main__":
+def grant(raw, seconds):
+    p = Path(raw)
+    if not 1 <= seconds <= 3600 or not p.is_relative_to(home) or p == home:
+        raise ValueError("use an absolute project directory and 1..3600 seconds")
+    parts = p.relative_to(home).parts
+    if any(s.startswith(".") or not s.isprintable() for s in parts):
+        raise ValueError("hidden directories and traversal are forbidden")
+    if parts[0] in ("backups", "bin", "snap") or (
+            parts[0] == "agentdock" and parts[:2] != ("agentdock", "source")):
+        raise ValueError("protected directory")
+    if p.resolve(strict=True) != p or not p.is_dir() or p.stat().st_uid != owner.pw_uid:
+        raise ValueError("expected an ubuntu-owned directory without symlinks")
+    inv = instance()
+    ns = namespace()
+    path = str(p)
+    if not inv or instance() != inv or ns("findmnt", "-nro", "TARGET", "-T", path) != str(home):
+        raise ValueError("not on the original workspace mount")
+    if "ro" not in ns("findmnt", "-nro", "OPTIONS", "-T", path).split(","):
+        raise ValueError("workspace is not read-only")
+    ns("setpriv", "--reuid=svc-agentdock", "--regid=svc-agentdock",
+       "--clear-groups", "test", "-x", path)
+    ns("mount", "-in", "--make-private", str(home))
+    token = secrets.token_hex(12)
+    # Schedule revocation before exposing anything. The lock serializes expiry.
+    run("systemd-run", "--quiet", "--collect", "--unit=agentdock-expire-" + token,
+        "--on-active=" + str(seconds) + "s", "--timer-property=AccuracySec=100ms",
+        cli, "expire", token)
+    g = dict(path=path, instance=inv, token=token, until=time.monotonic()+seconds)
+    state.write_text(json.dumps(g))
+    mapping = f"u:{owner.pw_uid}:{svc.pw_uid}:1 g:{owner.pw_gid}:{svc.pw_gid}:1"
     try:
-        main()
-    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
-        sys.exit(str(exc))
+        ns("mount", "-in", "-o", "bind,rw,nodev,nosuid,X-mount.idmap="+mapping, path, path)
+        if ns("stat", "-c", "%u", path) != str(svc.pw_uid) or instance() != inv:
+            raise RuntimeError("unexpected mapped owner or service restart")
+        ns("setpriv", "--reuid=svc-agentdock", "--regid=svc-agentdock",
+           "--clear-groups", "test", "-w", path)
+    except Exception:
+        revoke(g)
+        raise
+    log(f"Granted all AgentDock sessions write access to {path} for {seconds}s")
+
+
+def main(args):
+    if os.geteuid() != 0:
+        raise PermissionError("local administrator approval required")
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    with (runtime / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        g = json.loads(state.read_text()) if state.exists() else None
+        if g and instance() != g["instance"]:
+            state.unlink()
+            g = None
+        if len(args) == 2 and args[0] == "expire":
+            if g and secrets.compare_digest(args[1], g["token"]):
+                revoke(g)
+        elif args == ["revoke"]:
+            revoke(g) if g else print("Read-only")
+        elif args == ["status"]:
+            print(f'{g["path"]} writable, {max(0, int(g["until"]-time.monotonic()))}s remaining'
+                  if g else "Read-only")
+        elif len(args) in (2, 3) and args[0] == "grant":
+            if g:
+                raise ValueError("revoke the current grant first")
+            grant(args[1], int(args[2]) if len(args) == 3 else 600)
+        else:
+            raise ValueError("usage: agentdock-access status | grant /home/ubuntu/PROJECT [seconds] | revoke")
+
+
+try:
+    main(sys.argv[1:])
+except Exception as exc:
+    sys.exit(str(exc))

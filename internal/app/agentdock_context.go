@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"sort"
 	"strings"
@@ -41,6 +42,10 @@ func (r *Runtime) agentDockContext(ctx context.Context, nexusLocalOnly bool) (Re
 			"操作具体项目、切换工作区或工作区规则可能变化时，先调用 workspace_context 获取当前工作区上下文。",
 			"处理多步骤任务时先调用 task_create 创建任务；创建后使用返回的 task_id 继续维护同一任务。",
 		},
+	}
+	if runtime.GOOS == "linux" && os.Getenv("AGENTDOCK_PROJECT_GRANTS") == "1" {
+		contextResult.Rules = append(contextResult.Rules,
+			"工作区默认只读。写入前用 exec_command 检查目标目录权限，若只读，说明最小所需目录、用途和时长，提示用户在服务器管理终端运行 sudo agentdock-access grant '项目绝对路径' 600。该权限对本服务全部会话有效，禁止自行提权。授权后重新检查权限并继续，完成后提醒用户执行 sudo agentdock-access revoke。")
 	}
 	if !nexusLocalOnly {
 		// runtime 只保留模型操作主机所需的稳定环境事实；Nexus Bridge 已通过 Hello 持有这些节点事实，
@@ -107,7 +112,6 @@ func (r *Runtime) agentDockContext(ctx context.Context, nexusLocalOnly bool) (Re
 		contextResult.Rules = append(contextResult.Rules,
 			"涉及多步骤开发、部署、排障、迁移、Docker、VPS 或 Git 提交推送时，先 workflow_template_manage match；无合适模板时创建普通可恢复任务。",
 			"当多个工作流模板同时适合当前任务时，调用 workflow_template_manage get_many 读取详情；模型必须结合用户目标裁剪、去重、排序并生成最终 steps 和 completion_conditions，再用 source_template_ids 创建任务，服务端不会自动拼接模板。",
-			"普通项目记忆走 recall_*；private_note_manage 只在用户明确要求私密笔记，或内容明显包含 secret、凭据、个人敏感信息时使用。私密检索只返回名称、简介、标签、分类和路径等元数据；正文必须显式 read，Git 只备份 age 密文。",
 		)
 	}
 
@@ -320,7 +324,7 @@ func (r *Runtime) skillCapabilityIndex() ([]capabilitySkillItem, error) {
 }
 
 func (r *Runtime) templateCapabilityIndex(ctx context.Context) ([]capabilityTemplateItem, error) {
-	result, err := r.taskTools.WorkflowManage(ctx, tooltask.WorkflowRequest{Action: "list", TemplateStatus: "active"})
+	result, err := r.taskTools.WorkflowManage(ctx, tooltask.WorkflowRequest{Action: "list"})
 	if err != nil {
 		return []capabilityTemplateItem{}, err
 	}

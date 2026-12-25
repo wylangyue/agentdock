@@ -2,13 +2,6 @@ package taskstate
 
 import "time"
 
-type TemplateStatus string
-
-const (
-	TemplateActive  TemplateStatus = "active"
-	TemplateRetired TemplateStatus = "retired"
-)
-
 type MatchRule struct {
 	Keywords []string `json:"keywords,omitempty"`
 	Devices  []string `json:"devices,omitempty"`
@@ -23,11 +16,9 @@ type TemplateStep struct {
 
 type Template struct {
 	ID                   string         `json:"id"`
-	Version              string         `json:"version"`
+	Version              string         `json:"version,omitempty"`
 	Title                string         `json:"title"`
 	Description          string         `json:"description,omitempty"`
-	SourceEvolutionID    string         `json:"source_evolution_id,omitempty"`
-	Status               TemplateStatus `json:"status"`
 	Match                MatchRule      `json:"match,omitempty"`
 	CompletionConditions []string       `json:"completion_conditions"`
 	Steps                []TemplateStep `json:"steps"`
@@ -35,29 +26,27 @@ type Template struct {
 	LongTemplateReason   string         `json:"long_template_reason,omitempty"`
 	Hash                 string         `json:"hash,omitempty"`
 	PublishedAt          *time.Time     `json:"published_at,omitempty"`
-	RetiredAt            *time.Time     `json:"retired_at,omitempty"`
 }
 
 type TemplateCandidate struct {
 	ID      string `json:"id"`
-	Version string `json:"version"`
+	Version string `json:"version,omitempty"`
 	Score   int    `json:"score"`
 	Reason  string `json:"reason"`
 }
 
 type TemplateSelection struct {
 	ID             string              `json:"id"`
-	Version        string              `json:"version"`
-	Hash           string              `json:"hash"`
+	Version        string              `json:"version,omitempty"`
+	Hash           string              `json:"hash,omitempty"`
 	SelectedReason string              `json:"selected_reason"`
 	Candidates     []TemplateCandidate `json:"candidates,omitempty"`
 }
 
 type TemplateReference struct {
-	ID                string `json:"id"`
-	Version           string `json:"version"`
-	Hash              string `json:"hash,omitempty"`
-	SourceEvolutionID string `json:"source_evolution_id,omitempty"`
+	ID      string `json:"id"`
+	Version string `json:"version,omitempty"`
+	Hash    string `json:"hash,omitempty"`
 }
 
 type TaskStepInput struct {

@@ -77,6 +77,68 @@ struct InstallerConfigurationTests {
         try Data("AGENTDOCK_PORT=8765\nAGENTDOCK_MCP_APPS_ENABLED=false\nAGENTDOCK_MCP_APPS_MODE=compact\n".utf8).write(to: serviceEnvironmentURL)
         precondition(ServiceConfiguration.load(from: serviceEnvironmentURL)?.mcpAppsMode == .compact)
 
+        // ACP 最大并发：未写入时保持 nil（交给 Core 默认值 5），合法边界可读取，非法值视为配置无效。
+        try Data("AGENTDOCK_PORT=8765\n".utf8).write(to: serviceEnvironmentURL)
+        precondition(ServiceConfiguration.load(from: serviceEnvironmentURL) != nil)
+        precondition(ServiceConfiguration.load(from: serviceEnvironmentURL)?.acpMaxConcurrentPrompts == nil)
+        precondition(ServiceConfiguration.defaultACPMaxConcurrentPrompts == 5)
+        for validValue in [1, 8] {
+            try Data("AGENTDOCK_PORT=8765\nAGENTDOCK_ACP_MAX_CONCURRENT_PROMPTS=\(validValue)\n".utf8).write(to: serviceEnvironmentURL)
+            precondition(ServiceConfiguration.load(from: serviceEnvironmentURL)?.acpMaxConcurrentPrompts == validValue)
+        }
+        for invalidValue in ["0", "11", "abc"] {
+            try Data("AGENTDOCK_PORT=8765\nAGENTDOCK_ACP_MAX_CONCURRENT_PROMPTS=\(invalidValue)\n".utf8).write(to: serviceEnvironmentURL)
+            precondition(ServiceConfiguration.load(from: serviceEnvironmentURL) == nil)
+        }
+        // 默认 profile 校验要求至少存在一个可选中的 profile，这里给一个内置 codex，避免与并发上限无关的校验先行失败。
+        let concurrencyProbeProfile = ACPProfileConfiguration(
+            id: "codex",
+            kind: .codex,
+            command: "codex",
+            args: [],
+            enabled: true
+        )
+        let validatedMaxPrompts = try EditableServiceSettings(
+            port: 8765,
+            logLevel: "info",
+            mcpAppsMode: .full,
+            browserEnabled: false,
+            browserCDPURL: "",
+            browserReuseExistingCDP: false,
+            acpEnabled: false,
+            acpProfiles: [concurrencyProbeProfile],
+            acpMaxConcurrentPrompts: 8
+        ).validated()
+        precondition(validatedMaxPrompts.acpMaxConcurrentPrompts == 8)
+        expectFailure(L10n.text("Maximum concurrent tasks must be a whole number from 1 to 8.")) {
+            _ = try EditableServiceSettings(
+                port: 8765,
+                logLevel: "info",
+                mcpAppsMode: .full,
+                browserEnabled: false,
+                browserCDPURL: "",
+                browserReuseExistingCDP: false,
+                acpEnabled: false,
+                acpMaxConcurrentPrompts: 9
+            ).validated()
+        }
+
+        // 保存其他设置（acpMaxConcurrentPrompts 为 nil）不能清掉用户手写的并发上限；显式保存时才写入新值。
+        let handWrittenText = "AGENTDOCK_PORT=8765\nAGENTDOCK_ACP_MAX_CONCURRENT_PROMPTS=3\n"
+        let handWrittenEnvironment = ManagedEnvironment(
+            originalText: handWrittenText,
+            values: ManagedEnvironment.parseValues(handWrittenText)
+        )
+        let preservedValues = ManagedEnvironment.parseValues(String(decoding: try handWrittenEnvironment.dataByUpdating(
+            ["AGENTDOCK_LOG_LEVEL": "debug"],
+            removing: ServiceConfiguration.removableLegacyKeys
+        ), as: UTF8.self))
+        precondition(preservedValues["AGENTDOCK_ACP_MAX_CONCURRENT_PROMPTS"] == "3")
+        let overwrittenValues = ManagedEnvironment.parseValues(String(decoding: try handWrittenEnvironment.dataByUpdating(
+            ["AGENTDOCK_ACP_MAX_CONCURRENT_PROMPTS": "6"],
+            removing: ServiceConfiguration.removableLegacyKeys
+        ), as: UTF8.self))
+        precondition(overwrittenValues["AGENTDOCK_ACP_MAX_CONCURRENT_PROMPTS"] == "6")
         let nexusIdentityURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("agentdock-nexus-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: nexusIdentityURL) }
@@ -411,6 +473,24 @@ struct InstallerConfigurationTests {
         let foreignPlatform = json.replacingOccurrences(of: "\"darwin\"", with: "\"windows\"")
         try Data(foreignPlatform.utf8).write(to: path)
         precondition(DesktopUpdateTerminalResult.load(from: path, transactionID: "tx-1") == nil)
+
+        let adHocWarning = "AgentDock was updated from an ad-hoc signed macOS build. Accessibility, Screen Recording, or Automation permissions may require reauthorization because the App or Core code identity changed."
+        let expectedAdHoc = L10n.text("If Accessibility, Screen Recording, or Automation permissions stop working after this update, re-enable AgentDock in System Settings → Privacy & Security.")
+        precondition(DesktopUpdateTerminalResult.localizedWarning(adHocWarning) == expectedAdHoc)
+
+        let coreApproval = L10n.text("AgentDock Core needs background-item approval in System Settings.")
+        precondition(DesktopUpdateTerminalResult.localizedWarning("AgentDock Core requires background-item approval in System Settings.") == coreApproval)
+        precondition(DesktopUpdateTerminalResult.localizedWarning("Custom diagnostic warning") == "Custom diagnostic warning")
+
+        let merged = DesktopUpdateTerminalResult.mergeWarnings(
+            local: [coreApproval, "  "],
+            terminal: [
+                "AgentDock Core requires background-item approval in System Settings.",
+                adHocWarning,
+                "Custom diagnostic warning",
+            ]
+        )
+        precondition(merged == [coreApproval, expectedAdHoc, "Custom diagnostic warning"])
     }
 
     private static func testDesktopUpdateServiceState() throws {
@@ -674,6 +754,45 @@ struct InstallerConfigurationTests {
         let timeout = await checker.check(publicMCPURL: publicMCPURL)
         precondition(!timeout.isReachable)
         precondition(timeout.message == L10n.text("Public access timed out"))
+
+        precondition(
+            !TrayPopoverDismissPolicy.shouldDismissForMouseEvent(
+                isInsidePopoverWindow: true,
+                isInsideAnchorWindow: false
+            )
+        )
+        precondition(
+            !TrayPopoverDismissPolicy.shouldDismissForMouseEvent(
+                isInsidePopoverWindow: false,
+                isInsideAnchorWindow: true
+            )
+        )
+        precondition(
+            TrayPopoverDismissPolicy.shouldDismissForMouseEvent(
+                isInsidePopoverWindow: false,
+                isInsideAnchorWindow: false
+            )
+        )
+        precondition(TrayPopoverDismissPolicy.shouldDismissForKeyDown(keyCode: 53))
+        precondition(!TrayPopoverDismissPolicy.shouldDismissForKeyDown(keyCode: 36))
+        precondition(
+            !TrayPopoverDismissPolicy.shouldSuppressToggleAfterExternalDismiss(
+                lastDismissedAt: nil,
+                now: 100.0
+            )
+        )
+        precondition(
+            TrayPopoverDismissPolicy.shouldSuppressToggleAfterExternalDismiss(
+                lastDismissedAt: 100.0,
+                now: 100.12
+            )
+        )
+        precondition(
+            !TrayPopoverDismissPolicy.shouldSuppressToggleAfterExternalDismiss(
+                lastDismissedAt: 100.0,
+                now: 100.30
+            )
+        )
     }
 
     private static func expectFailure(_ message: String, _ operation: () throws -> Void) {

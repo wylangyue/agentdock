@@ -1,10 +1,10 @@
-# Linux CLI 与 Cloudflare Tunnel
+# AgentDock Linux CLI、项目授权与 Cloudflare Tunnel
 
-本仓库基于 `uvwt/agentdock`，当前维护范围为 Linux CLI 的服务管理和 Cloudflare Tunnel 的配置、启停、自启及故障恢复。
+本分支基于 `uvwt/agentdock`，维护 Linux 服务管理、按项目临时写入授权和 Cloudflare Tunnel 的配置、启停、自启及故障恢复。
 
 ## 从本仓库构建
 
-`main` 包含本分支的可靠性修复。使用这些修复时，从本仓库源码构建程序。构建需要 Go 1.26.5 或更新版本，以及 Make。
+`main` 包含本分支的可靠性修复。使用这些修复时，从本仓库源码构建程序。构建需要 Go 1.26.11 或更新版本，以及 Make。
 
 ```sh
 git clone https://github.com/wylangyue/agentdock.git
@@ -14,6 +14,23 @@ make build
 ```
 
 构建产物位于 `bin/agentdock`，默认版本标识为 `0.0.0-dev`，同时携带源码提交信息。部署时将该产物安装到服务实际使用的可执行文件路径，并重启对应服务使新程序生效。
+
+## Linux 临时写入授权（可选）
+
+配置只读工作区后，管理员可以在任务执行期间临时开放一个项目目录。所有连接到该服务的会话共享权限，默认 600 秒，最长 3600 秒。到期或撤销只会停止后续写入，已完成的修改会保留。
+
+`make build` 只构建主程序。请先阅读[部署与授权指南](docs/linux-project-access.md)，单独安装管理脚本并检查 systemd 隔离配置。以下示例在服务器管理终端执行。
+
+```sh
+sudo agentdock-access status
+sudo agentdock-access grant /home/ubuntu/example-project 600
+# 任务完成后提前收回权限
+sudo agentdock-access revoke
+```
+
+## 升级提示
+
+已合并上游 `f09dd6f`，包含 OAuth 刷新、MCP 权限声明、运行时接口访问控制及文件操作修复。升级后请刷新客户端工具列表，检查依赖 `evolve`、`private_note_manage` 或工作流模板的 `template_version` 参数、`retire` 操作的自动化。新版已移除这些接口。
 
 ## Linux CLI 常用命令
 
@@ -131,9 +148,13 @@ AgentDock 是连接 AI 助手与真实设备的桥梁，让 AI 在你的电脑�
 
 ### 连接设备
 
+Linux 或 macOS 命令行安装后，运行 `sh install.sh --reconfigure` 可重新选择 NexusDock 和 Cloudflare Tunnel，无需卸载，不清空用户数据。重新配对需要新配对码，会替换本地节点身份；`--nexus none` 跳过配对并保留原身份，`--tunnel none` 关闭隧道。显式参数优先；设置 `AGENTDOCK_NONINTERACTIVE=true` 时不提问，未指定的设置沿用现值。中断后带 `--reconfigure` 重跑，已使用的配对码需要换新。
+
 macOS 和 Windows 用户可在控制面板的**连接**页配对到官方远程服务：前往 [NexusDock 设备页](https://mcp.nexusdock.co/workspace/devices)获取配对码，输入后点击**连接**。也可以选择自托管服务。
 
 需要本地 MCP 或公网直连时，进入**设置 → 高级连接**，也可从连接页的**高级连接设置**入口进入。在这里查看本地 MCP 地址和访问凭据，并配置 Cloudflare 临时公网地址或固定域名。Linux 和 Docker 用户按安装文档配置连接。
+
+Windows 上，启用的固定域名隧道随 Core 启动。隧道监督进程异常退出或长时间无响应时，Core 会尝试恢复。手动停止后，需再次启动才会恢复运行。
 
 ## MCP 直连
 
@@ -193,13 +214,6 @@ agentdock uninstall --purge
 | `~/AgentDock` | 相对文件操作的默认工作目录 |
 | `~/.agentdock` | AgentDock 状态、配置、会话和扩展数据 |
 
-## 感谢赞助商
-
-| <div align="center"><strong>🏆&nbsp;赞助商&nbsp;🏆</strong></div> | <div align="center"><strong>介绍</strong></div> |
-| :------------- | :------ |
-| <a href="https://www.swiftproxy.net/?ref=agentdock"><img src="./docs/assets/sponsors/swiftproxy-logo.png" width="180" alt="Swiftproxy"></a> | <br>[**Swiftproxy**](https://www.swiftproxy.net/?ref=agentdock)<br>提供高质量动态和静态住宅代理，拥有 9000 万+住宅 IP，覆盖全球 220+ 个地区，支持 HTTP(S)、SOCKS5、IP 轮换与粘性会话，为 AI Agent、浏览器自动化和网页数据采集提供灵活的代理支持。动态住宅代理低至 $0.7/GB，使用优惠码 <code>PROXY90</code> 享受九折优惠。 [了解详情 →](https://www.swiftproxy.net/?ref=agentdock) |
-| <a href="https://www.ipwo.net/?ref=githubagentdock"><img src="./docs/assets/sponsors/ipwo-logo.png" width="180" alt="IPWO"></a> | <br>[**IPWO**](https://www.ipwo.net/?ref=githubagentdock)<br>为 AI Agent 与自动化工作流提供灵活的网络连接支持。IPWO 住宅代理覆盖 195+ 个国家和地区，提供动态代理、静态代理和不限量代理，支持 HTTP(S)/SOCKS5，适用于跨地区访问测试、网页自动化与合规数据采集，助力开发者探索更多应用场景。使用优惠码 <code>0200</code> 享受九折优惠。 [了解详情 →](https://www.ipwo.net/?ref=githubagentdock) |
-
 想支持项目或展示品牌？[联系维护者](mailto:t80980@gmail.com)。
 
 ## 支持项目
@@ -209,10 +223,6 @@ agentdock uninstall --purge
 | 微信赞赏 | 支付宝 | Buy Me a Coffee |
 | :---: | :---: | :---: |
 | <a href="./docs/assets/donation/wechat-qr.png"><img src="./docs/assets/donation/wechat-qr.png" alt="微信赞赏" width="140" height="140"></a> | <a href="./docs/assets/donation/alipay-qr.png"><img src="./docs/assets/donation/alipay-qr.png" alt="支付宝" width="140" height="140"></a> | <a href="https://buymeacoffee.com/uvwt"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="180"></a> |
-
-## Star 趋势
-
-[![Star History Chart](https://api.star-history.com/svg?repos=uvwt/agentdock&type=Date)](https://star-history.com/#uvwt/agentdock&Date)
 
 ## 相关链接
 

@@ -1,10 +1,10 @@
-# Linux CLI and Cloudflare Tunnel
+# AgentDock Linux CLI, project access and Cloudflare Tunnel
 
-This repository is based on `uvwt/agentdock`. Current maintenance covers Linux CLI service management and Cloudflare Tunnel configuration, lifecycle, autostart, and failure recovery.
+This fork of `uvwt/agentdock` maintains Linux service management, temporary project write access, and Cloudflare Tunnel configuration, lifecycle, autostart and recovery.
 
 ## Build from this repository
 
-The reliability fixes are available in this repository's `main` branch. Build from source to use them. Building requires Go 1.26.5 or newer and Make.
+The reliability fixes are available in this repository's `main` branch. Build from source to use them. Building requires Go 1.26.11 or newer and Make.
 
 ```sh
 git clone https://github.com/wylangyue/agentdock.git
@@ -14,6 +14,23 @@ make build
 ```
 
 The executable is written to `bin/agentdock`. Source builds use `0.0.0-dev` by default and include the source commit. Install the executable at the path used by your service, then restart that service to activate the new program.
+
+## Temporary Linux project access (optional)
+
+With a read-only workspace configured, a local administrator can grant write access to one project while a task is running. All sessions on the service share the grant. It lasts 600 seconds by default and up to 3600 seconds. Revocation stops future writes and preserves completed changes.
+
+`make build` builds the main executable only. Follow the [deployment and access guide](docs/linux-project-access.en.md) to install the helper separately and verify systemd isolation. Run these examples in the server administrator's terminal.
+
+```sh
+sudo agentdock-access status
+sudo agentdock-access grant /home/ubuntu/example-project 600
+# Revoke early when the task finishes
+sudo agentdock-access revoke
+```
+
+## Upgrade notes
+
+The merge through upstream `f09dd6f` includes OAuth refresh fixes, MCP scope handling, runtime access checks and file operation fixes. Refresh the client tool list after upgrading. Review automations that use the removed `evolve` and `private_note_manage` tools or the old workflow template parameter `template_version` or action `retire`.
 
 ## Common Linux CLI commands
 
@@ -128,9 +145,13 @@ See [Install AgentDock](https://uvwt.github.io/agentdock-docs/docs/getting-start
 
 ### Connect your device
 
+On Linux or macOS CLI, run `sh install.sh --reconfigure` to revisit NexusDock and Cloudflare Tunnel settings without uninstalling or clearing user data. Use a fresh pairing code to replace the local node identity; `--nexus none` skips pairing and keeps the current identity. `--tunnel none` disables the tunnel. Explicit options take precedence. With `AGENTDOCK_NONINTERACTIVE=true`, omitted settings are retained without prompts. After an interruption, rerun with `--reconfigure` and a fresh code if the previous one was consumed.
+
 On macOS and Windows, open **Connections** in the control panel to pair your device with the official remote service. Get a pairing code from the [NexusDock devices page](https://mcp.nexusdock.co/workspace/devices), enter it, and click **Connect**. You can also choose a self-hosted service.
 
 For local MCP or direct public access, open **Settings → Advanced connection**, or use **Advanced connection settings** on the Connections page. This is where you find the local MCP address, access credentials, and Cloudflare settings for a temporary public address or fixed domain. For Linux and Docker, follow the installation documentation to configure the connection.
+
+On Windows, enabled fixed-domain tunnels start with Core. Core recovers the tunnel if its supervisor exits unexpectedly or stops responding for an extended period. A manually stopped tunnel stays stopped until started again.
 
 ## Direct MCP connection
 
@@ -189,13 +210,6 @@ Paths come from the install state recorded by the last install. If no install st
 | `~/AgentDock` | Default working directory for relative file operations |
 | `~/.agentdock` | AgentDock state, configuration, sessions, and extension data |
 
-## Thanks to our sponsors
-
-| <div align="center"><strong>🏆&nbsp;Sponsors&nbsp;🏆</strong></div> | <div align="center"><strong>Description</strong></div> |
-| :------------- | :------ |
-| <a href="https://www.swiftproxy.net/?ref=agentdock"><img src="./docs/assets/sponsors/swiftproxy-logo.png" width="180" alt="Swiftproxy"></a> | <br>[**Swiftproxy**](https://www.swiftproxy.net/?ref=agentdock)<br>Offers rotating and static residential proxies with 90M+ IPs across 220+ locations. Supporting HTTP(S), SOCKS5, and sticky sessions, it provides flexible proxy solutions for AI agents, browser automation, and web data collection. Plans start at $0.7/GB. Use code <code>PROXY90</code> for 10% off. [Learn more →](https://www.swiftproxy.net/?ref=agentdock) |
-| <a href="https://www.ipwo.net/?ref=githubagentdock"><img src="./docs/assets/sponsors/ipwo-logo.png" width="180" alt="IPWO"></a> | <br>[**IPWO**](https://www.ipwo.net/?ref=githubagentdock)<br>Provides flexible network connectivity for AI agents and automated workflows. IPWO residential proxies cover 195+ countries and regions, offering rotating, static, and unlimited-bandwidth proxies with HTTP(S)/SOCKS5 support. Suitable for cross-region access testing, web automation, and compliant data collection, helping developers explore more use cases. Use code <code>0200</code> for 10% off. [Learn more →](https://www.ipwo.net/?ref=githubagentdock) |
-
 Want to support the project or showcase your brand? [Contact the maintainer](mailto:t80980@gmail.com).
 
 ## Support the project
@@ -205,10 +219,6 @@ Want to support the project or showcase your brand? [Contact the maintainer](mai
 | WeChat | Alipay | Buy Me a Coffee |
 | :---: | :---: | :---: |
 | <a href="./docs/assets/donation/wechat-qr.png"><img src="./docs/assets/donation/wechat-qr.png" alt="WeChat" width="140" height="140"></a> | <a href="./docs/assets/donation/alipay-qr.png"><img src="./docs/assets/donation/alipay-qr.png" alt="Alipay" width="140" height="140"></a> | <a href="https://buymeacoffee.com/uvwt"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="180"></a> |
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=uvwt/agentdock&type=Date)](https://star-history.com/#uvwt/agentdock&Date)
 
 ## Related links
 

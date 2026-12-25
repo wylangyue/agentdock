@@ -25,6 +25,23 @@ const (
 	maxOAuthAccessTokenTTLSeconds     = int64(999999 * 24 * 60 * 60)
 )
 
+// ACP 最大并发 prompt 数。默认 5 用来同时容纳约两张开发卡加主聊天临时查询；
+// 合法范围 1～8，上限 8 是单机与模型配额的保护线，与既有校验保持一致，不放宽硬顶。所有启动入口（命令行、系统服务、桌面端）共用同一组取值。
+const (
+	DefaultACPMaxPrompts = 5
+	MinACPMaxPrompts     = 1
+	MaxACPMaxPrompts     = 8
+)
+
+// ValidACPMaxPrompts 判断 ACP 最大并发是否落在合法范围内。
+func ValidACPMaxPrompts(value int) bool {
+	return value >= MinACPMaxPrompts && value <= MaxACPMaxPrompts
+}
+
+func errACPMaxPromptsOutOfRange(value int) error {
+	return fmt.Errorf("AGENTDOCK_ACP_MAX_CONCURRENT_PROMPTS must be between %d and %d: %d", MinACPMaxPrompts, MaxACPMaxPrompts, value)
+}
+
 type MCPAppsMode string
 
 const (
@@ -152,7 +169,7 @@ func FromEnv() (Config, error) {
 	}
 	var acpProfiles []ACPProfile
 	acpDefaultProfile := ""
-	acpMaxPrompts := 2
+	acpMaxPrompts := DefaultACPMaxPrompts
 	acpInteractionMS := 300000
 	if acpEnabled {
 		profilesJSON := strings.TrimSpace(os.Getenv("AGENTDOCK_ACP_PROFILES_JSON"))
@@ -174,6 +191,10 @@ func FromEnv() (Config, error) {
 		acpMaxPrompts, err = getenvInt("AGENTDOCK_ACP_MAX_CONCURRENT_PROMPTS", acpMaxPrompts)
 		if err != nil {
 			return Config{}, err
+		}
+		// 显式设置的 0 不能落入 Normalize 对「程序化零值」的默认值回填，否则非法环境变量会被静默改成默认值。
+		if !ValidACPMaxPrompts(acpMaxPrompts) {
+			return Config{}, errACPMaxPromptsOutOfRange(acpMaxPrompts)
 		}
 		acpInteractionMS, err = getenvInt("AGENTDOCK_ACP_INTERACTION_TIMEOUT_MS", acpInteractionMS)
 		if err != nil {
@@ -222,6 +243,7 @@ func (c *Config) Normalize() error {
 	if c.AgentDockDefaultDir == "" {
 		c.AgentDockDefaultDir = filepath.Join(home, "AgentDock")
 	}
+	preserveWorkspace := c.PreserveWorkspacePermissions || os.Getenv("AGENTDOCK_PRESERVE_WORKSPACE_MODE") == "1"
 	paths := []struct {
 		label string
 		value *string
@@ -244,13 +266,12 @@ func (c *Config) Normalize() error {
 		if !info.IsDir() {
 			return fmt.Errorf("%s is not a directory: %s", path.label, cleaned)
 		}
-		// Shared workspaces can be managed by another account. Always secure the state directory.
-		if path.value == &c.AgentDockDefaultDir && c.PreserveWorkspacePermissions {
-			*path.value = cleaned
-			continue
-		}
-		if err := securepath.EnsurePrivate(cleaned); err != nil {
-			return fmt.Errorf("secure %s %s: %w", path.label, cleaned, err)
+		// A shared workspace may be mounted read-only and managed by its owner.
+		// Always secure the private state directory, even in shared workspace mode.
+		if path.value != &c.AgentDockDefaultDir || !preserveWorkspace {
+			if err := securepath.EnsurePrivate(cleaned); err != nil {
+				return fmt.Errorf("secure %s %s: %w", path.label, cleaned, err)
+			}
 		}
 		*path.value = cleaned
 	}
@@ -423,18 +444,18 @@ func (c *Config) normalizeACP() error {
 	if !c.ACPEnabled {
 		c.ACPProfiles = nil
 		c.ACPDefaultProfile = ""
-		c.ACPMaxPrompts = 2
+		c.ACPMaxPrompts = DefaultACPMaxPrompts
 		c.ACPInteractionMS = 300000
 		return nil
 	}
 	if c.ACPMaxPrompts == 0 {
-		c.ACPMaxPrompts = 2
+		c.ACPMaxPrompts = DefaultACPMaxPrompts
 	}
 	if c.ACPInteractionMS == 0 {
 		c.ACPInteractionMS = 300000
 	}
-	if c.ACPMaxPrompts < 1 || c.ACPMaxPrompts > 8 {
-		return fmt.Errorf("AGENTDOCK_ACP_MAX_CONCURRENT_PROMPTS must be between 1 and 8: %d", c.ACPMaxPrompts)
+	if !ValidACPMaxPrompts(c.ACPMaxPrompts) {
+		return errACPMaxPromptsOutOfRange(c.ACPMaxPrompts)
 	}
 	if c.ACPInteractionMS < 1000 || c.ACPInteractionMS > 3600000 {
 		return fmt.Errorf("AGENTDOCK_ACP_INTERACTION_TIMEOUT_MS must be between 1000 and 3600000: %d", c.ACPInteractionMS)
