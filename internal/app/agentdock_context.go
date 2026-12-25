@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"sort"
 	"strings"
@@ -41,6 +42,10 @@ func (r *Runtime) agentDockContext(ctx context.Context, nexusLocalOnly bool) (Re
 			"操作具体项目、切换工作区或工作区规则可能变化时，先调用 workspace_context 获取当前工作区上下文。",
 			"处理多步骤任务时先调用 task_create 创建任务；创建后使用返回的 task_id 继续维护同一任务。",
 		},
+	}
+	if runtime.GOOS == "linux" && os.Getenv("AGENTDOCK_PROJECT_GRANTS") == "1" {
+		contextResult.Rules = append(contextResult.Rules,
+			"工作区默认只读。写入前用 exec_command 检查目标目录权限，若只读，说明最小所需目录、用途和时长，提示用户在服务器管理终端运行 sudo agentdock-access grant '项目绝对路径' 600。该权限对本服务全部会话有效，禁止自行提权。授权后重新检查权限并继续，完成后提醒用户执行 sudo agentdock-access revoke。")
 	}
 	if !nexusLocalOnly {
 		// runtime 只保留模型操作主机所需的稳定环境事实；Nexus Bridge 已通过 Hello 持有这些节点事实，
