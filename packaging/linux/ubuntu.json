@@ -1,0 +1,12 @@
+{
+  "workspace": "/home/ubuntu",
+  "owner": "ubuntu",
+  "account": "svc-agentdock",
+  "service": "agentdock.service",
+  "program": "/usr/local/sbin/agentdock-access",
+  "mount": "idmap",
+  "blocked": ["backups", "bin", "snap"],
+  "restricted": {"agentdock": "source"},
+  "simple_names": false,
+  "legacy_write": true
+}

@@ -15,16 +15,15 @@ make build
 
 构建产物位于 `bin/agentdock`，默认版本标识为 `0.0.0-dev`，同时携带源码提交信息。部署时将该产物安装到服务实际使用的可执行文件路径，并重启对应服务使新程序生效。
 
-## Linux 临时写入授权（可选）
+## Linux 项目临时授权（可选）
 
-配置只读工作区后，管理员可以在任务执行期间临时开放一个项目目录。所有连接到该服务的会话共享权限，默认 600 秒，最长 3600 秒。到期或撤销只会停止后续写入，已完成的修改会保留。
+工作区默认只读时，AgentDock 可通过 `agentdock-access request` 请求访问并等待管理员批准，最长等待 300 秒。管理员在服务器终端选择只读 `ro` 或读写 `rw`。一次授权一个目录，所有会话共享，默认 600 秒，最长 3600 秒。
 
-`make build` 只构建主程序。请先阅读[部署与授权指南](docs/linux-project-access.md)，单独安装管理脚本并检查 systemd 隔离配置。以下示例在服务器管理终端执行。
+`make build` 只构建主程序。按[部署与授权指南](docs/linux-project-access.md)安装共用脚本和本机配置，选择与 `/home/ubuntu` 或 `/home/reyin` 匹配的配置文件。以下为 Ubuntu 管理员操作示例。
 
 ```sh
 sudo agentdock-access status
-sudo agentdock-access grant /home/ubuntu/example-project 600
-# 任务完成后提前收回权限
+sudo agentdock-access grant /home/ubuntu/example-project ro 600
 sudo agentdock-access revoke
 ```
 

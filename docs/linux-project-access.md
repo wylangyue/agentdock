@@ -1,54 +1,61 @@
-# Linux 项目临时写入授权
+# Linux 项目临时授权
 
 [English](linux-project-access.en.md)
 
-本指南适用于特定的 Ubuntu 部署。服务使用独立账户 svc-agentdock，默认只读挂载 /home/ubuntu。管理员通过服务器终端批准，MCP 客户端无法自行授权。请先核对目标目录和正在连接的客户端。
+服务默认以独立账户访问只读工作区。当项目原有权限不足时，可为一个项目临时开放只读（`ro`）或读写（`rw`）权限。**同一服务的所有会话共享授权，包括项目内的隐藏文件。** 核对连接中的客户端，避开含密钥、敏感硬链接或自动执行脚本的目录。撤销不会恢复已完成的修改。
 
-## 部署前检查
+## 部署和升级
 
-[管理脚本](../packaging/linux/agentdock-access)使用固定的账户、路径和服务名。其他部署需要先适配脚本。请在可信的源码副本中检查脚本，再以管理员身份安装。不要从仍有写入授权的目录安装特权脚本。
+两个部署使用[同一脚本](../packaging/linux/agentdock-access)，由 root 管理的 `/etc/agentdock-access.json` 选择本机参数。不要在同一主机混装两个版本。升级前先使用旧命令检查状态并撤销已有授权。安装时使用已审核且没有活动写入授权的源码副本。
 
-- 使用 systemd 管理 `agentdock.service`，运行账户为无 sudo 权限的 `svc-agentdock`。需要 Python 3.9+、util-linux 和支持 ID 映射挂载的 Linux 内核与文件系统。
-- 在服务的独立挂载命名空间内，将 `/home/ubuntu` 只读绑定为工作区。单独保护凭据目录，确保服务账户能进入目标路径。避免递归放开整个主目录。
-- 通过服务实际读取的配置设置 `AGENTDOCK_DEFAULT_DIR=/home/ubuntu`、`AGENTDOCK_PRESERVE_WORKSPACE_MODE=1` 和 `AGENTDOCK_PROJECT_GRANTS=1`。将 `AGENTDOCK_HOME` 保留在独立、可写的私有状态目录。首次修改 systemd 配置后需重新加载并重启服务。
+| 工作区 | 工作区所有者 | 服务账户 | 配置文件 | 挂载方式 |
+| --- | --- | --- | --- | --- |
+| `/home/ubuntu` | `ubuntu` | `svc-agentdock` | [ubuntu.json](../packaging/linux/ubuntu.json) | `X-mount.idmap` |
+| `/home/reyin` | `reyin` | `agentdock` | [reyin/config.json](../packaging/linux/reyin/config.json) | `--map-users` 和 `--map-groups` |
 
-在仓库根目录执行安装和检查。确认输出包含挂载点 `/home/ubuntu` 和选项 `ro`。
+使用 Python 3.9+、systemd、util-linux 及支持 ID 映射挂载的内核与文件系统。服务账户无 sudo 权限。为 `agentdock.service` 在独立挂载命名空间内只读绑定工作区，另外保护凭据目录。设置 `AGENTDOCK_DEFAULT_DIR` 为对应工作区，`AGENTDOCK_HOME` 使用独立可写私有目录。工作区必须与所有者的主目录一致。
+
+`AGENTDOCK_PRESERVE_WORKSPACE_PERMISSIONS=true` 或旧版 `AGENTDOCK_PRESERVE_WORKSPACE_MODE=1` 均可保留工作区权限。新版程序使用 `AGENTDOCK_PROJECT_GRANTS=1` 提供请求提示。两类设置均不直接授予权限。首次修改 systemd 单元后执行 daemon-reload 并重启服务。
+
+在仓库根目录仅执行对应主机的一组安装命令。
+
+### Ubuntu
 
 ```sh
+sudo install -o root -g root -m 0644 packaging/linux/ubuntu.json /etc/agentdock-access.json
 sudo install -o root -g root -m 0755 packaging/linux/agentdock-access /usr/local/sbin/agentdock-access
-pid=$(systemctl show agentdock.service -p MainPID --value)
-sudo nsenter -t "$pid" -m -- findmnt -T /home/ubuntu -o TARGET,OPTIONS
 ```
 
-## 运行中授权
+### Reyin
 
 ```sh
+sudo install -o root -g root -m 0644 packaging/linux/reyin/config.json /etc/agentdock-access.json
+sudo install -o root -g root -m 0755 packaging/linux/agentdock-access /usr/local/bin/agentdock-access
+```
+
+## 运行中申请与批准
+
+1. 服务说明项目、用途和时长，在服务内运行 `agentdock-access request /home/ubuntu/example-project ro`，实际使用时替换路径。写入需要明确请求 `rw`。请求等待最多 300 秒，不会自动执行原操作。
+2. 管理员核对输出，在服务器管理终端执行批准命令。超时表示停止等待，管理员之后执行的 grant 仍会独立生效。
+3. 服务确认权限后重试原操作。任务完成后提前撤销。
+
+```sh
+sudo agentdock-access grant /home/ubuntu/example-project ro 600
 sudo agentdock-access status
-sudo agentdock-access grant /home/ubuntu/example-project 600
 sudo agentdock-access revoke
 ```
 
-示例中的项目目录需要替换为实际路径。目标必须是已有的 `ubuntu` 所属目录，路径中不得有符号链接或隐藏目录。脚本拒绝主目录本身、顶层 `backups`、`bin`、`snap` 及 `agentdock` 下除 `source` 子树以外的目录。时长单位为秒，默认 600，范围 1 至 3600。一次只能开启一个目录。所有会话共享该目录的权限，包括项目内隐藏文件。只对可信项目开放，避免授权包含凭据、自动运行脚本或敏感硬链接的目录。授权会允许更改和删除文件，撤销不会恢复已完成的修改。服务账户需要事先能进入目标目录。
+默认 600 秒，上限 3600 秒。Ubuntu 最短 1 秒，保留旧式 `grant 路径 [秒数]` 的读写含义。Reyin 最短 5 秒，必须指定模式。先撤销再切换目录或模式。
 
-## 撤销与排查
+目标及工作区下的各级父目录必须归工作区所有者持有，不能是隐藏目录、符号链接或挂载点。服务账户须能进入目标的父目录。Ubuntu 禁止顶层 backups、bin、snap，agentdock 下仅允许 source 子树。Reyin 禁止顶层 agentdock、githubcli、backups，路径分量限字母、数字、下划线、点和连字符，首字符限字母、数字或下划线。
 
-开关在服务挂载命名空间内使用 Linux ID 映射挂载，不递归改动宿主文件权限。新文件在宿主侧归 ubuntu。每次开启前创建 systemd 单次定时器。到期或手动关闭时先改为只读，再卸载。遇到持有写句柄等导致卸载失败的情况会重启服务并中断会话。服务重启即恢复只读。可用 journalctl -t agentdock-access 查看记录。
+## 到期和排查
 
-若授权失败，先用 `sudo agentdock-access status` 检查已有授权，再检查目录所有者、服务账户的路径访问权限及只读挂载。状态命令显示脚本记录的授权，实际挂载可用上面的 `findmnt` 命令检查，将目标替换为项目路径。
+脚本预先建立 systemd 定时器，撤销失败时自动重试。新文件在宿主机归工作区所有者。项目被占用或挂载路径改变时，撤销可能重启服务并中断会话。服务重启会清除临时挂载。
 
-`AGENTDOCK_PROJECT_GRANTS=1` 只启用上下文提示，`AGENTDOCK_PRESERVE_WORKSPACE_MODE=1` 让启动代码保留工作目录权限。两者均不直接授予写权限。
-
-## /home/reyin 部署
-
-此部署运行在独立账户 `agentdock` 下，采用[独立授权脚本](../packaging/linux/reyin/agentdock-access)。两种脚本只安装与本机匹配的一种。升级前先用旧脚本撤销已有授权。
-
-确认服务将 `/home/reyin` 独立只读挂载，设置 `AGENTDOCK_DEFAULT_DIR=/home/reyin` 和 `AGENTDOCK_PRESERVE_WORKSPACE_PERMISSIONS=true`。旧变量 `AGENTDOCK_PRESERVE_WORKSPACE_MODE=1` 同样有效。任一开关启用都会保留工作区权限，私有状态目录仍单独收紧。保持 `AGENTDOCK_PROJECT_GRANTS` 未设置，使用[工作区提示](../packaging/linux/reyin/workspace-instructions.md)中的命令格式。需要支持 ID 映射的内核、文件系统及提供 `--map-users` 与 `--map-groups` 的 mount。
+用 `sudo journalctl -t agentdock-access` 看日志。以下示例验证服务内的工作区挂载，按实际路径替换。工作区应显示为独立挂载点并包含 `ro`。对授权项目执行同样检查应看到 `idmapped` 和对应模式。
 
 ```sh
-sudo install -o root -g root -m 0755 packaging/linux/reyin/agentdock-access /usr/local/bin/agentdock-access
-sudo /usr/local/bin/agentdock-access grant /home/reyin/example-project ro 600
-sudo /usr/local/bin/agentdock-access status
-sudo /usr/local/bin/agentdock-access revoke
+pid=$(systemctl show agentdock.service -p MainPID --value)
+sudo nsenter -t "$pid" -m -- findmnt -T /home/ubuntu -o TARGET,OPTIONS
 ```
-
-将示例替换成实际项目。服务可执行 `agentdock-access request /home/reyin/example-project ro` 等待最多 300 秒，由管理员在服务器上批准。模式为只读 `ro` 或读写 `rw`，时长 5 至 3600 秒，默认 600 秒。一次只能开放一个目录，所有会话共享授权。仅选择 reyin 拥有、父目录可进入的普通目录。脚本拒绝主目录、隐藏路径、符号链接、挂载点及顶层 agentdock、githubcli、backups。撤销时目录仍被占用会重启服务，中断其他会话。

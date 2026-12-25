@@ -17,14 +17,13 @@ The executable is written to `bin/agentdock`. Source builds use `0.0.0-dev` by d
 
 ## Temporary Linux project access (optional)
 
-With a read-only workspace configured, a local administrator can grant write access to one project while a task is running. All sessions on the service share the grant. It lasts 600 seconds by default and up to 3600 seconds. Revocation stops future writes and preserves completed changes.
+AgentDock can run `agentdock-access request` and wait up to 300 seconds for an administrator to approve read-only (`ro`) or read-write (`rw`) access. All sessions share one approved directory. The default duration is 600 seconds and the maximum is 3600 seconds.
 
-`make build` builds the main executable only. Follow the [deployment and access guide](docs/linux-project-access.en.md) to install the helper separately and verify systemd isolation. Run these examples in the server administrator's terminal.
+`make build` builds the main executable only. Follow the [deployment guide](docs/linux-project-access.en.md) to install the shared helper with the correct profile for `/home/ubuntu` or `/home/reyin`. This example runs in an Ubuntu administrator terminal.
 
 ```sh
 sudo agentdock-access status
-sudo agentdock-access grant /home/ubuntu/example-project 600
-# Revoke early when the task finishes
+sudo agentdock-access grant /home/ubuntu/example-project ro 600
 sudo agentdock-access revoke
 ```
 

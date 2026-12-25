@@ -45,7 +45,7 @@ func (r *Runtime) agentDockContext(ctx context.Context, nexusLocalOnly bool) (Re
 	}
 	if runtime.GOOS == "linux" && os.Getenv("AGENTDOCK_PROJECT_GRANTS") == "1" {
 		contextResult.Rules = append(contextResult.Rules,
-			"工作区默认只读。写入前用 exec_command 检查目标目录权限，若只读，说明最小所需目录、用途和时长，提示用户在服务器管理终端运行 sudo agentdock-access grant '项目绝对路径' 600。该权限对本服务全部会话有效，禁止自行提权。授权后重新检查权限并继续，完成后提醒用户执行 sudo agentdock-access revoke。")
+			"工作区默认只读。权限不足时，说明最小目录、用途和时长，使用 exec_command 运行 agentdock-access request '项目绝对路径' ro（写入用 rw），设置较短 yield_time_ms，将输出的批准命令交给用户在服务器管理终端执行。请求最多等待 300 秒，禁止自行提权。所有会话共享授权，确认生效后重试原操作，完成后提醒用户执行 sudo agentdock-access revoke。")
 	}
 	if !nexusLocalOnly {
 		// runtime 只保留模型操作主机所需的稳定环境事实；Nexus Bridge 已通过 Hello 持有这些节点事实，

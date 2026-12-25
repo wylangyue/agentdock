@@ -1,0 +1,12 @@
+{
+  "workspace": "/home/reyin",
+  "owner": "reyin",
+  "account": "agentdock",
+  "service": "agentdock.service",
+  "program": "/usr/local/bin/agentdock-access",
+  "mount": "map-options",
+  "blocked": ["agentdock", "githubcli", "backups"],
+  "restricted": {},
+  "simple_names": true,
+  "legacy_write": false
+}
