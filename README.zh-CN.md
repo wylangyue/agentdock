@@ -131,9 +131,13 @@ AgentDock 是连接 AI 助手与真实设备的桥梁，让 AI 在你的电脑�
 
 ### 连接设备
 
+Linux 或 macOS 命令行安装后，运行 `sh install.sh --reconfigure` 可重新选择 NexusDock 和 Cloudflare Tunnel，无需卸载，不清空用户数据。重新配对需要新配对码，会替换本地节点身份；`--nexus none` 跳过配对并保留原身份，`--tunnel none` 关闭隧道。显式参数优先；设置 `AGENTDOCK_NONINTERACTIVE=true` 时不提问，未指定的设置沿用现值。中断后带 `--reconfigure` 重跑，已使用的配对码需要换新。
+
 macOS 和 Windows 用户可在控制面板的**连接**页配对到官方远程服务：前往 [NexusDock 设备页](https://mcp.nexusdock.co/workspace/devices)获取配对码，输入后点击**连接**。也可以选择自托管服务。
 
 需要本地 MCP 或公网直连时，进入**设置 → 高级连接**，也可从连接页的**高级连接设置**入口进入。在这里查看本地 MCP 地址和访问凭据，并配置 Cloudflare 临时公网地址或固定域名。Linux 和 Docker 用户按安装文档配置连接。
+
+Windows 上，启用的固定域名隧道随 Core 启动。隧道监督进程异常退出或长时间无响应时，Core 会尝试恢复。手动停止后，需再次启动才会恢复运行。
 
 ## MCP 直连
 
@@ -166,19 +170,32 @@ AgentDock 使用 MCP Streamable HTTP。下面是本地连接的通用配置示�
 
 配置与使用详情见[在线文档](https://docs.nexusdock.co/agentdock/)。
 
+## 命令行帮助
+
+每个子命令都支持 `--help`，帮助写到标准输出并以退出码 0 结束：
+
+```bash
+agentdock --help          # 顶层服务参数与子命令总览
+agentdock install --help  # 安装参数，含高级/内部参数
+agentdock uninstall --help
+```
+
+顶层服务参数用单横线（`-host`、`-port`、`-stdio`），子命令参数用双横线（`--install-root`）。这两套写法被启动脚本和安装脚本依赖，不能互换。
+
+只想卸载、不想再手填目录时直接执行：
+
+```bash
+agentdock uninstall --purge
+```
+
+路径从上次安装落盘的状态读取；读不到安装状态、或存在多份互相冲突的安装记录时会报错并提示显式传参，不会自动猜路径。安装脚本继续使用 `--install-root`、`--purge-data`、`--purge-config` 等原有参数，行为不变。
+
 ## 运行目录
 
 | 路径 | 用途 |
 | --- | --- |
 | `~/AgentDock` | 相对文件操作的默认工作目录 |
 | `~/.agentdock` | AgentDock 状态、配置、会话和扩展数据 |
-
-## 感谢赞助商
-
-| <div align="center"><strong>🏆&nbsp;赞助商&nbsp;🏆</strong></div> | <div align="center"><strong>介绍</strong></div> |
-| :------------- | :------ |
-| <a href="https://www.swiftproxy.net/?ref=agentdock"><img src="./docs/assets/sponsors/swiftproxy-logo.png" width="180" alt="Swiftproxy"></a> | <br>[**Swiftproxy**](https://www.swiftproxy.net/?ref=agentdock)<br>提供高质量动态和静态住宅代理，拥有 9000 万+住宅 IP，覆盖全球 220+ 个地区，支持 HTTP(S)、SOCKS5、IP 轮换与粘性会话，为 AI Agent、浏览器自动化和网页数据采集提供灵活的代理支持。动态住宅代理低至 $0.7/GB，使用优惠码 <code>PROXY90</code> 享受九折优惠。 [了解详情 →](https://www.swiftproxy.net/?ref=agentdock) |
-| <a href="https://www.ipwo.net/?ref=githubagentdock"><img src="./docs/assets/sponsors/ipwo-logo.png" width="180" alt="IPWO"></a> | <br>[**IPWO**](https://www.ipwo.net/?ref=githubagentdock)<br>为 AI Agent 与自动化工作流提供灵活的网络连接支持。IPWO 住宅代理覆盖 195+ 个国家和地区，提供动态代理、静态代理和不限量代理，支持 HTTP(S)/SOCKS5，适用于跨地区访问测试、网页自动化与合规数据采集，助力开发者探索更多应用场景。使用优惠码 <code>0200</code> 享受九折优惠。 [了解详情 →](https://www.ipwo.net/?ref=githubagentdock) |
 
 想支持项目或展示品牌？[联系维护者](mailto:t80980@gmail.com)。
 
@@ -189,10 +206,6 @@ AgentDock 使用 MCP Streamable HTTP。下面是本地连接的通用配置示�
 | 微信赞赏 | 支付宝 | Buy Me a Coffee |
 | :---: | :---: | :---: |
 | <a href="./docs/assets/donation/wechat-qr.png"><img src="./docs/assets/donation/wechat-qr.png" alt="微信赞赏" width="140" height="140"></a> | <a href="./docs/assets/donation/alipay-qr.png"><img src="./docs/assets/donation/alipay-qr.png" alt="支付宝" width="140" height="140"></a> | <a href="https://buymeacoffee.com/uvwt"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="180"></a> |
-
-## Star 趋势
-
-[![Star History Chart](https://api.star-history.com/svg?repos=uvwt/agentdock&type=Date)](https://star-history.com/#uvwt/agentdock&Date)
 
 ## 相关链接
 

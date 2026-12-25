@@ -28,7 +28,6 @@ type Runtime interface {
 	RuntimeMCPServers(context.Context) (app.Result, error)
 	RuntimeMCPServer(context.Context, string) (app.Result, error)
 	RuntimeMCPManage(context.Context, map[string]any) (app.Result, error)
-	RuntimeEvolve(context.Context, map[string]any) (app.Result, error)
 }
 
 // MCPOAuthRuntime 是可选能力：只有支持 Remote MCP OAuth 的 Runtime 才实现。
@@ -37,6 +36,12 @@ type Runtime interface {
 // 让旧实现或测试替身能明确返回“不支持”，而不是被迫实现空方法。
 type DiagnosticsRuntime interface {
 	RuntimeDiagnostics() app.Result
+}
+
+// HealthRuntime 是增量只读能力：按需返回节点健康快照。
+// 保持它独立于 Runtime 主接口，让旧实现或测试替身明确返回“不支持”，避免强迫所有替身实现空方法。
+type HealthRuntime interface {
+	RuntimeHealth(ctx context.Context, force bool) (app.Result, error)
 }
 
 type MCPOAuthRuntime interface {
@@ -56,6 +61,7 @@ type ResourceLibraryRuntime interface {
 }
 
 const ResourceLibraryPath = "/internal/runtime/resource-library"
+const HealthPath = "/internal/runtime/health"
 
 // Request 是 HTTP 与 Nexus Bridge 共用的 Runtime API 请求表示。
 type Request struct {

@@ -11,21 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/uvwt/agentdock/internal/textutil"
 )
-
-type PreparationStatus struct {
-	Enabled  bool
-	Mode     string
-	Policy   string
-	Warnings []string
-}
-
-type PrepareFunc func(*exec.Cmd) (func(), PreparationStatus)
 
 type CommandFactory func(context.Context) *exec.Cmd
 
@@ -84,8 +74,6 @@ type Snapshot struct {
 	StderrDroppedBytes int
 	StdoutOmittedBytes int
 	StderrOmittedBytes int
-	StdoutOutputLines  int
-	StderrOutputLines  int
 	StdoutTruncated    bool
 	StderrTruncated    bool
 	Completed          bool
@@ -110,7 +98,7 @@ type Summary struct {
 	ID           string `json:"id"`
 	Status       string `json:"status"`
 	ElapsedMS    int64  `json:"elapsed_ms"`
-	TimedOut     bool   `json:"timed_out"`
+	TimedOut     bool   `json:"timed_out,omitempty"`
 	Runtime      string `json:"runtime,omitempty"`
 	Distribution string `json:"wsl_distribution,omitempty"`
 	Workdir      string `json:"workdir,omitempty"`
@@ -376,43 +364,35 @@ func (s *Session) CompletedBefore(cutoff time.Time) bool {
 	return s.completed && !s.FinishedAt.IsZero() && s.FinishedAt.Before(cutoff)
 }
 
-func Start(ctx context.Context, command, workdir string, env []string, timeout time.Duration, prepare PrepareFunc) (*Session, PreparationStatus, error) {
-	return StartWithTTY(ctx, command, workdir, env, timeout, false, prepare)
+func Start(ctx context.Context, command, workdir string, env []string, timeout time.Duration) (*Session, error) {
+	return StartWithTTY(ctx, command, workdir, env, timeout, false)
 }
 
-func StartWithTTY(ctx context.Context, command, workdir string, env []string, timeout time.Duration, tty bool, prepare PrepareFunc) (*Session, PreparationStatus, error) {
+func StartWithTTY(ctx context.Context, command, workdir string, env []string, timeout time.Duration, tty bool) (*Session, error) {
 	return StartCommandWithTTY(ctx, func(cmdCtx context.Context) *exec.Cmd {
 		cmd := shellCommand(cmdCtx, command)
 		cmd.Dir = workdir
 		cmd.Env = env
 		return cmd
-	}, timeout, tty, prepare)
+	}, timeout, tty)
 }
 
-func StartCommandWithTTY(ctx context.Context, build CommandFactory, timeout time.Duration, tty bool, prepare PrepareFunc) (*Session, PreparationStatus, error) {
+func StartCommandWithTTY(ctx context.Context, build CommandFactory, timeout time.Duration, tty bool) (*Session, error) {
 	if timeout <= 0 {
-		return nil, PreparationStatus{}, fmt.Errorf("timeout must be positive")
+		return nil, fmt.Errorf("timeout must be positive")
 	}
 	if build == nil {
-		return nil, PreparationStatus{}, fmt.Errorf("command factory is required")
+		return nil, fmt.Errorf("command factory is required")
 	}
 	id, err := newID()
 	if err != nil {
-		return nil, PreparationStatus{}, fmt.Errorf("generate session id: %w", err)
+		return nil, fmt.Errorf("generate session id: %w", err)
 	}
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	cmd := build(cmdCtx)
 	if cmd == nil {
 		cancel()
-		return nil, PreparationStatus{}, fmt.Errorf("command factory returned nil command")
-	}
-	cleanup := func() {}
-	status := PreparationStatus{}
-	if prepare != nil {
-		cleanup, status = prepare(cmd)
-		if cleanup == nil {
-			cleanup = func() {}
-		}
+		return nil, fmt.Errorf("command factory returned nil command")
 	}
 
 	s := &Session{
@@ -433,15 +413,13 @@ func StartCommandWithTTY(ctx context.Context, build CommandFactory, timeout time
 	}
 	if err != nil {
 		cancel()
-		cleanup()
-		return nil, status, err
+		return nil, err
 	}
 	if usedInteractive {
 		s.Terminal = "conpty"
 	}
 	s.runner = runner
 	s.Stdin = runner.Stdin()
-	cleanup()
 
 	// 运行期取消统一交给 runner：标准 runner 关闭了 os/exec 的直接子进程 Cancel，
 	// 避免它与进程组 / Job Object 的整棵进程树终止并发竞争。
@@ -466,7 +444,7 @@ func StartCommandWithTTY(ctx context.Context, build CommandFactory, timeout time
 		s.mu.Unlock()
 		close(s.Done)
 	}()
-	return s, status, nil
+	return s, nil
 }
 
 func (s *Session) SetExecutionContext(execution ExecutionContext) {
@@ -589,7 +567,6 @@ func (s *Session) snapshot(status string, maxBytes int, advance bool) Snapshot {
 		StdoutTotalBytes: s.stdoutTotalBytes, StderrTotalBytes: s.stderrTotalBytes,
 		StdoutDroppedBytes: s.stdoutDroppedBytes, StderrDroppedBytes: s.stderrDroppedBytes,
 		StdoutOmittedBytes: omittedBytes(stdoutSegment, maxBytes), StderrOmittedBytes: omittedBytes(stderrSegment, maxBytes),
-		StdoutOutputLines: countLines(stdout), StderrOutputLines: countLines(stderr),
 		StdoutTruncated: maxBytes > 0 && len([]byte(stdoutSegment)) > maxBytes,
 		StderrTruncated: maxBytes > 0 && len([]byte(stderrSegment)) > maxBytes,
 		Completed:       s.completed, ExitCode: s.exitCode, CommandOK: s.exitCode == 0 && !s.TimedOut && s.inputErr == nil,
@@ -635,17 +612,6 @@ func omittedBytes(value string, maxBytes int) int {
 		return 0
 	}
 	return len([]byte(value)) - len([]byte(trim(value, maxBytes)))
-}
-
-func countLines(value string) int {
-	if value == "" {
-		return 0
-	}
-	count := strings.Count(value, "\n")
-	if !strings.HasSuffix(value, "\n") {
-		count++
-	}
-	return count
 }
 
 func trimBuffer(buf *bytes.Buffer, limit int) int {

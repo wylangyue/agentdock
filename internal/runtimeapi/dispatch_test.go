@@ -69,14 +69,27 @@ func (r *runtimeStub) RuntimeMCPManage(_ context.Context, args map[string]any) (
 	r.mcpArgs = args
 	return app.Result{"changed": true}, nil
 }
-func (r *runtimeStub) RuntimeEvolve(context.Context, map[string]any) (app.Result, error) {
-	return app.Result{}, nil
-}
 
 type diagnosticsRuntimeStub struct{ runtimeStub }
 
 func (r *diagnosticsRuntimeStub) RuntimeDiagnostics() app.Result {
 	return app.Result{"recent_calls": []any{"call"}}
+}
+
+type healthRuntimeStub struct {
+	runtimeStub
+	lastForce bool
+	calls     int
+}
+
+func (r *healthRuntimeStub) RuntimeHealth(_ context.Context, force bool) (app.Result, error) {
+	r.calls++
+	r.lastForce = force
+	return app.Result{
+		"ok":          true,
+		"cpu_percent": 12.5,
+		"cached":      !force && r.calls > 1,
+	}, nil
 }
 
 func TestMethodContract(t *testing.T) {
@@ -89,10 +102,11 @@ func TestMethodContract(t *testing.T) {
 		{"GET", "/internal/runtime/status", "GET", true},
 		{"GET", "/internal/runtime/analytics", "GET", true},
 		{"GET", "/internal/runtime/diagnostics", "GET", true},
+		{"GET", "/internal/runtime/health", "GET", true},
+		{"POST", "/internal/runtime/health", "GET", false},
 		{"POST", "/internal/runtime/capabilities", "GET, POST", true},
 		{"DELETE", "/internal/runtime/tasks/task-1", "GET, DELETE", true},
 		{"POST", "/internal/runtime/tasks/task-1", "GET, DELETE", false},
-		{"GET", "/internal/runtime/evolve", "POST", true},
 		{"GET", "/internal/runtime/resource-library", "GET, POST", true},
 		{"POST", "/internal/runtime/resource-library", "GET, POST", true},
 		{"DELETE", "/internal/runtime/resource-library", "GET, POST", false},
@@ -303,11 +317,6 @@ func TestDispatchKeepsRouteSpecificValidationErrors(t *testing.T) {
 			req:  Request{Method: "POST", Path: "/internal/runtime/mcp", Body: []byte(strings.Repeat("x", 64*1024+1))},
 			code: "INVALID_MCP_REQUEST",
 		},
-		{
-			name: "evolve unknown field",
-			req:  Request{Method: "POST", Path: "/internal/runtime/evolve", Body: []byte(`{"intent":"propose","unknown":true}`)},
-			code: "INVALID_EVOLVE_REQUEST",
-		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -317,5 +326,40 @@ func TestDispatchKeepsRouteSpecificValidationErrors(t *testing.T) {
 				t.Fatalf("error = %#v, want ToolError code %s", err, test.code)
 			}
 		})
+	}
+}
+
+func TestDispatchHealthRoute(t *testing.T) {
+	_, err := Dispatch(context.Background(), &runtimeStub{}, Request{
+		Method: "GET",
+		Path:   HealthPath,
+	})
+	var toolErr *app.ToolError
+	if !errors.As(err, &toolErr) || toolErr.Code != "HEALTH_UNSUPPORTED" || toolErr.Category != "not_found" {
+		t.Fatalf("unsupported runtime err = %#v, want HEALTH_UNSUPPORTED/not_found", err)
+	}
+
+	stub := &healthRuntimeStub{}
+	res, err := Dispatch(context.Background(), stub, Request{
+		Method: "GET",
+		Path:   HealthPath,
+	})
+	if err != nil {
+		t.Fatalf("health dispatch failed: %v", err)
+	}
+	if stub.lastForce || res["cpu_percent"] != 12.5 {
+		t.Fatalf("unexpected default health dispatch: force=%v res=%#v", stub.lastForce, res)
+	}
+
+	res, err = Dispatch(context.Background(), stub, Request{
+		Method: "GET",
+		Path:   HealthPath,
+		Query:  url.Values{"force": {"true"}},
+	})
+	if err != nil {
+		t.Fatalf("forced health dispatch failed: %v", err)
+	}
+	if !stub.lastForce || res["cached"] != false {
+		t.Fatalf("unexpected forced health dispatch: force=%v res=%#v", stub.lastForce, res)
 	}
 }

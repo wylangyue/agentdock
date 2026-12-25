@@ -149,6 +149,17 @@ func (svc *Service) parseRGJSON(output []byte, searchRoot string, opts SearchOpt
 	before := map[string][]string{}
 	var lastMatch map[string]any
 	var lastPath string
+	lastLine := 0
+	truncated := false
+	// 仅在存在实际上下文行时才附加 after 与上下文行号范围，避免 context_lines=0 时每条命中平铺空上下文。
+	appendAfterContext := func(match map[string]any, matchLine int, contextLine string, lineNumber int) {
+		after, _ := match["after"].([]string)
+		match["after"] = append(after, contextLine)
+		if _, exists := match["context_start_line"]; !exists {
+			match["context_start_line"] = matchLine
+		}
+		match["context_end_line"] = lineNumber
+	}
 	scanner := bufio.NewScanner(bytes.NewReader(output))
 	scanner.Buffer(make([]byte, 0, 1024*1024), 16*1024*1024)
 	for scanner.Scan() {
@@ -198,12 +209,23 @@ func (svc *Service) parseRGJSON(output []byte, searchRoot string, opts SearchOpt
 			path = filepath.ToSlash(eventPath)
 		}
 		line := strings.TrimSuffix(event.Data.Lines.Text, "\n")
+		if opts.MaxResults > 0 && len(matches) >= opts.MaxResults {
+			if path == lastPath && event.Data.LineNumber > lastLine && event.Data.LineNumber <= lastLine+opts.ContextLines {
+				appendAfterContext(lastMatch, lastLine, line, event.Data.LineNumber)
+			}
+			if event.Type == "match" {
+				truncated = true
+			}
+			// 确认存在溢出命中且已离开最后一条命中的尾部上下文窗口后，无需继续解析剩余输出。
+			if truncated && (path != lastPath || event.Data.LineNumber > lastLine+opts.ContextLines) {
+				return matches, true, true
+			}
+			continue
+		}
 		switch event.Type {
 		case "context":
 			if lastMatch != nil && lastPath == path {
-				after, _ := lastMatch["after"].([]string)
-				lastMatch["after"] = append(after, line)
-				lastMatch["context_end_line"] = event.Data.LineNumber
+				appendAfterContext(lastMatch, lastLine, line, event.Data.LineNumber)
 			} else {
 				before[path] = append(before[path], line)
 				if opts.ContextLines > 0 && len(before[path]) > opts.ContextLines {
@@ -219,19 +241,28 @@ func (svc *Service) parseRGJSON(output []byte, searchRoot string, opts SearchOpt
 			}
 			beforeLines := append([]string(nil), before[path]...)
 			before[path] = nil
-			entry := map[string]any{"path": path, "line": event.Data.LineNumber, "column": column, "preview": truncateString(line, 500), "match_text": truncateString(matchText, 500), "before": beforeLines, "after": []string{}, "context_start_line": event.Data.LineNumber - len(beforeLines), "context_end_line": event.Data.LineNumber}
+			entry := map[string]any{
+				"path":       path,
+				"line":       event.Data.LineNumber,
+				"column":     column,
+				"preview":    truncateString(line, 500),
+				"match_text": truncateString(matchText, 500),
+			}
+			if len(beforeLines) > 0 {
+				entry["before"] = beforeLines
+				entry["context_start_line"] = event.Data.LineNumber - len(beforeLines)
+				entry["context_end_line"] = event.Data.LineNumber
+			}
 			matches = append(matches, entry)
 			lastMatch = entry
 			lastPath = path
-			if opts.MaxResults > 0 && len(matches) >= opts.MaxResults {
-				return matches, true, true
-			}
+			lastLine = event.Data.LineNumber
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, false, false
 	}
-	return matches, false, true
+	return matches, truncated, true
 }
 
 func (svc *Service) searchTextGo(ctx context.Context, p workspace.Path, opts SearchOptions) (Result, error) {
@@ -239,7 +270,7 @@ func (svc *Service) searchTextGo(ctx context.Context, p workspace.Path, opts Sea
 }
 
 func (svc *Service) searchTextGoWithLimits(ctx context.Context, p workspace.Path, opts SearchOptions, limits searchFallbackLimits) (Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
+	walkCtx, cancel := context.WithTimeout(ctx, limits.Timeout)
 	defer cancel()
 
 	var re *regexp.Regexp
@@ -266,8 +297,9 @@ func (svc *Service) searchTextGoWithLimits(ctx context.Context, p workspace.Path
 	bytesScanned := int64(0)
 	skippedLargeFiles := 0
 	limitResource := ""
+	truncated := false
 	walkErr := filepath.WalkDir(p.Abs, func(abs string, d os.DirEntry, walkErr error) error {
-		if err := ctx.Err(); err != nil {
+		if err := walkCtx.Err(); err != nil {
 			return err
 		}
 		if walkErr != nil {
@@ -356,7 +388,8 @@ func (svc *Service) searchTextGoWithLimits(ctx context.Context, p workspace.Path
 		if looksBinary(data) || !utf8.Valid(data) {
 			return nil
 		}
-		lines := strings.Split(string(data), "\n")
+		// 去掉文件末尾单个换行符，避免 strings.Split 产生幽灵空行导致 go_fallback 与 rg/go_wsl 的尾部上下文不一致。
+		lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 		for i, line := range lines {
 			ok := false
 			column := 0
@@ -376,25 +409,50 @@ func (svc *Service) searchTextGoWithLimits(ctx context.Context, p workspace.Path
 			if !ok {
 				continue
 			}
-			before, after := contextAround(lines, i, opts.ContextLines)
-			matches = append(matches, map[string]any{"path": displayPath, "line": i + 1, "column": column, "preview": truncateString(line, 500), "match_text": truncateString(matchText, 500), "before": before, "after": after, "context_start_line": i + 1 - len(before), "context_end_line": i + 1 + len(after)})
 			if opts.MaxResults > 0 && len(matches) >= opts.MaxResults {
+				truncated = true
 				return filepath.SkipAll
 			}
+			entry := map[string]any{
+				"path":       displayPath,
+				"line":       i + 1,
+				"column":     column,
+				"preview":    truncateString(line, 500),
+				"match_text": truncateString(matchText, 500),
+			}
+			before, after := contextAround(lines, i, opts.ContextLines)
+			if len(before) > 0 {
+				entry["before"] = before
+			}
+			if len(after) > 0 {
+				entry["after"] = after
+			}
+			if len(before) > 0 || len(after) > 0 {
+				entry["context_start_line"] = i + 1 - len(before)
+				entry["context_end_line"] = i + 1 + len(after)
+			}
+			matches = append(matches, entry)
 		}
 		return nil
 	})
 	if walkErr != nil {
-		if errors.Is(walkErr, errSearchResourceLimit) {
+		// 若已收齐 max_results 条命中，后续继续遍历只是为了探测是否还有第 max_results+1 条；
+		// 此时若触及内置预算或超时（非调用方主动取消），保留已收集结果并按截断返回，避免丢掉已有命中。
+		capReached := opts.MaxResults > 0 && len(matches) >= opts.MaxResults
+		fallbackBudgetStop := errors.Is(walkErr, errSearchResourceLimit) || errors.Is(walkErr, context.DeadlineExceeded)
+		if capReached && fallbackBudgetStop && ctx.Err() == nil {
+			truncated = true
+		} else if errors.Is(walkErr, errSearchResourceLimit) {
 			return nil, toolErrorCause("RESOURCE_LIMIT", "text search exceeded the Go fallback resource budget", "runtime", map[string]any{
 				"resource": limitResource, "entries_visited": entriesVisited, "files_scanned": filesScanned, "bytes_scanned": bytesScanned,
 			}, walkErr)
+		} else {
+			return nil, searchExecutionError(walkCtx, "go_fallback", walkErr)
 		}
-		return nil, searchExecutionError(ctx, "go_fallback", walkErr)
 	}
 	return Result{
 		"query": opts.Query, "engine": "go_fallback", "matches": matches, "total_matches": len(matches),
-		"truncated": opts.MaxResults > 0 && len(matches) >= opts.MaxResults,
+		"truncated": truncated,
 		"partial":   skippedLargeFiles > 0, "files_scanned": filesScanned, "bytes_scanned": bytesScanned, "skipped_large_files": skippedLargeFiles,
 	}, nil
 }
